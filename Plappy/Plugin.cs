@@ -1,4 +1,5 @@
 using System.Numerics;
+using Dalamud.Configuration;
 using Dalamud.Game.Command;
 using Dalamud.Interface;
 using Dalamud.Interface.ImGuiNotification;
@@ -17,6 +18,13 @@ namespace Plappy;
 public sealed class Plugin : IDalamudPlugin
 {
     private const string Command = "/plappy";
+    // The config's own folder and file name, not the plugin's InternalName: the
+    // fork installs as AntiRacistPlappy but keeps the original Plappy config.
+    private const string ConfigName = "Plappy";
+    private static string ConfigRoot { get; set; } = string.Empty;
+    private static PluginConfigurations Configs => new(ConfigRoot);
+    internal static string ConfigDirectory => Configs.GetDirectory(ConfigName);
+    private static string ConfigFilePath => Path.Combine(ConfigRoot, ConfigName + ".json");
     private static readonly Vector4 Accent = new(.93f, .45f, .62f, 1);
 
     private readonly IDalamudPluginInterface pi;
@@ -48,9 +56,10 @@ public sealed class Plugin : IDalamudPlugin
         ICondition conditions, INotificationManager notifications, IPluginLog log)
     {
         (this.pi, this.commands, this.framework, this.notifications, this.log) = (pi, commands, framework, notifications, log);
-        var config = pi.GetPluginConfig() as Configuration ?? new Configuration();
-        var folder = pi.ConfigDirectory.FullName;
-        void Save() => pi.SavePluginConfig(config);
+        ConfigRoot = pi.ConfigFile.DirectoryName!;
+        var config = Configs.LoadForType<Configuration>(ConfigName) ?? new Configuration();
+        var folder = ConfigDirectory;
+        void Save() => Configs.Save(config, ConfigName, pi.WorkingPluginId);
 
         var store = new LibraryStore(Path.Combine(folder, "library.json"));
         store.Load();
@@ -75,7 +84,7 @@ public sealed class Plugin : IDalamudPlugin
         var starter = new Starter(config, store, mods, wires, director, slappy, player, () => client.IsGPosing);
         queue = new PlayQueue(director, starter, job, (e, text) => log.Error(e, text));
 
-        host = new LinkUiHost(pi, log, new LinkUiOptions(Accent, FontAwesomeIcon.UserFriends));
+        host = new LinkUiHost(ConfigurablePluginInterface.Wrap(pi, ConfigRoot, ConfigName), log, new LinkUiOptions(Accent, FontAwesomeIcon.UserFriends));
         Hearts.Load(textures);
         settings = new SettingsWindow(config, Save, mods.Changed, () => mods.Folders, glamourer, slappy, heels,
             new PresetEditor(presets, cast, penumbra, glamourer, sizes, () => objects.LocalPlayer?.Name.TextValue));

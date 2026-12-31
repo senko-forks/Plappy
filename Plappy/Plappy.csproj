@@ -4,7 +4,7 @@
     <PropertyGroup>
         <Authors>Luci</Authors>
         <Version>1.1.2.0</Version>
-        <AssemblyName>Plappy</AssemblyName>
+        <AssemblyName>AntiRacistPlappy</AssemblyName>
         <RootNamespace>Plappy</RootNamespace>
         <Description>A library of partner animations that plays them on everyone taking part.</Description>
         <Nullable>enable</Nullable>

@@ -99,7 +99,7 @@ internal static class CacheScenarios
         pap[204] = 2;
         pap[8] = 2;
         Same(default, ClipMove.Timing(pap, pap.Length), "a multi-clip PAP");
-        Write(8, 1 | (1201 << 16));
+        Write(8, 1 | (1901 << 16));
         Same(default, ClipMove.Timing(pap, pap.Length), "unsupported body");
         Write(14, int.MaxValue);
         Same(default, ClipMove.Timing(pap, pap.Length), "bad offset");

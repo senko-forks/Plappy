@@ -163,11 +163,12 @@ internal static partial class OptionPick
 
     // The words that tell a body: sex, then size.
     private static readonly string[] Female = ["f", "female", "fem", "woman", "girl", "females", "ff"], Male = ["m", "male", "masc", "man", "boy", "males", "mm"],
-        Standard = ["standard", "normal", "average"], Tall = ["tall", "talls"], Big = ["big", "large", "huge"];
+        Standard = ["standard", "normal", "average"], Tall = ["tall", "talls"], Big = ["big", "large", "huge"], Small = ["lala", "small", "smalls"];
 
     /// <summary>Whether a word of a name only says whose body it is for.</summary>
     public static bool IsBody(string word) => word.ToLowerInvariant() is var lower &&
-        (Female.Contains(lower) || Male.Contains(lower) || Standard.Contains(lower) || Tall.Contains(lower) || Big.Contains(lower) || Race.All.Any(race => race.Words.Contains(lower)));
+        (Female.Contains(lower) || Male.Contains(lower) || Standard.Contains(lower) || Tall.Contains(lower) || Big.Contains(lower) || Small.Contains(lower) ||
+            Race.All.Any(race => race.Words.Contains(lower)));
 
     private static (float Score, float Lost) Fit(string text, Race race)
     {
@@ -187,6 +188,8 @@ internal static partial class OptionPick
             sizes.Add(BodySize.Tall);
         if (words.Overlaps(Big))
             sizes.Add(BodySize.Big);
+        if (words.Overlaps(Small))
+            sizes.Add(BodySize.Small);
         if (sizes.Count > 0 && races.Count == 0)
             Add(sizes.Contains(race.Size), 3, 2, 2);
         return (score, lost);

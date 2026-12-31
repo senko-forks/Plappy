@@ -69,7 +69,7 @@ internal static class DpsScenarios
 
         var mouth = Body(new Vector3(0, -.8f, .6f), Upright, head: new Vector3(0, 0, .5f));
         Same($"0>1:{Mouth}", Guess("Test", Body(default, Upright, shaft: Line(Of(mouth, Mark.Mouth) - new Vector3(0, 0, .1f), Of(mouth, Mark.Mouth) + new Vector3(0, 0, .05f))), mouth), "in the mouth");
-        Same(string.Empty, Guess("Test", Into(front, 1201), lying), "never for a clip made for a body Plappy doesn't play on");
+        Same(string.Empty, Guess("Test", Into(front, 1901), lying), "never for a clip made for a body Plappy doesn't play on");
     }
 
     public static void Posture()

@@ -26,6 +26,8 @@ internal sealed record Race(string Code, bool Female, BodySize Size, string[] Wo
         new("c0801", true, BodySize.Standard, ["miqo", "miq", "miqote", "cat"]),
         new("c0901", false, BodySize.Big, ["roe", "roegadyn"]),
         new("c1001", true, BodySize.Tall, ["roe", "roegadyn"]),
+        new("c1101", false, BodySize.Small, ["lala", "lalafell"]),
+        new("c1201", true, BodySize.Small, ["lala", "lalafell"]),
         new("c1301", false, BodySize.Standard, ["aura", "au", "ra", "raen", "xaela"]),
         new("c1401", true, BodySize.Standard, ["aura", "au", "ra", "raen", "xaela"]),
         new("c1501", false, BodySize.Big, ["hroth", "hrothgar"]),
@@ -40,9 +42,8 @@ internal sealed record Race(string Code, bool Female, BodySize Size, string[] Wo
     public static Race? Of(ushort raceSexId) => Of($"c{raceSexId:D4}");
 
     /// <summary>
-    /// Whether a human's body is an adult's, the rule Instant Pose keeps for Slappy's pairs: an adult model of a known race other than
-    /// Lalafell, with the body type Normal or Old. Anything else, unknown values included, isn't.
+    /// Whether a human's body may take part. Always true: Lalafell are a fantasy dwarf race, not children, and every race and body is
+    /// allowed.
     /// </summary>
-    public static bool Adult(ushort raceSexId, byte race, byte bodyType) =>
-        raceSexId % 100 == 1 && raceSexId / 100 is (>= 1 and <= 10) or (>= 13 and <= 18) && race is 1 or 2 or (>= 4 and <= 8) && bodyType is 1 or 3;
+    public static bool Adult(ushort raceSexId, byte race, byte bodyType) => true;
 }

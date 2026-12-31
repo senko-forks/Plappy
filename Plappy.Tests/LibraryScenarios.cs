@@ -284,6 +284,10 @@ internal static class LibraryScenarios
         Check(OptionPick.Score("Tall F", elezenF, null) > OptionPick.Score("Standard F", elezenF, null), "your size");
         Check(OptionPick.Score("Roe M", miqoF, null) < 0, "another race");
         Check(OptionPick.Score("Slow", miqoF, null) == 0, "a speed says nothing about size");
+        var lalaF = Race.Of("c1201")!;
+        Check(OptionPick.Score("Small F", lalaF, null) > OptionPick.Score("Standard F", lalaF, null), "a Lalafell's size");
+        Same(OptionPick.Score("Small F", lalaF, null), OptionPick.Score("Smalls F", lalaF, null), "and its plural");
+        Check(OptionPick.Score("Lala F", lalaF, null) > 0 && OptionPick.Score("Lalafell F", lalaF, null) > 0, "or the race's names");
 
         var mod = Mod($$"""
             { "FileVersion": 4, "Name": "Hug", "DefaultData": { "Files": { "sound/hug.scd": "hug.scd", "chara/human/c0801/obj/body/b0001/model/x.mdl": "body.mdl" } }, "Groups": [
@@ -536,9 +540,10 @@ internal static class LibraryScenarios
     public static void Adults()
     {
         Check(Race.Adult(801, 4, 1), "an adult Miqo'te");
-        Check(!Race.Adult(1101, 3, 1) && !Race.Adult(1201, 3, 1), "no Lalafell");
-        Check(!Race.Adult(801, 4, 4) && !Race.Adult(804, 4, 1), "no child bodies");
-        Check(!Race.Adult(801, 0, 1) && !Race.Adult(1901, 8, 1), "nothing unknown");
-        Check(Race.All.All(race => Race.Adult(ushort.Parse(race.Code[1..]), 1, 1)), "every listed body is an adult's");
+        Check(Race.Adult(1101, 3, 1) && Race.Adult(1201, 3, 1), "Lalafell are allowed");
+        Check(Race.Adult(801, 4, 4) && Race.Adult(804, 4, 1), "every body type is allowed");
+        Check(Race.Adult(801, 0, 1) && Race.Adult(1901, 8, 1), "unknown values are allowed too");
+        Check(Race.All.All(race => Race.Adult(ushort.Parse(race.Code[1..]), 1, 1)), "every listed body is allowed");
+        Check(Race.Of("c1101") is { Female: false, Size: BodySize.Small } && Race.Of("c1201") is { Female: true, Size: BodySize.Small }, "Lalafell are listed");
     }
 }

@@ -54,7 +54,7 @@ internal static class FacingScenarios
         var beside = Body(new Vector3(0, -.1f, 0), Lying, shaft: Line(new Vector3(0, 0, .06f), new Vector3(0, .15f, .06f)));
         Same("0 0", Guess(beside, Body(new Vector3(0, .238f, .023f), Upright)), "about as near both ways");
         Same("0", Guess(giver), "alone");
-        Same("0 0", Guess(giver, Body(new Vector3(0, 0, .1f), Lying, race: 1201)), "never for a clip made for a body Plappy doesn't play on");
+        Same("0 0", Guess(giver, Body(new Vector3(0, 0, .1f), Lying, race: 1901)), "never for a clip made for a body Plappy doesn't play on");
     }
 
     public static void Several()
@@ -211,7 +211,7 @@ internal static class FacingScenarios
         Near(.4f, FacingGuess.Align(pair, [first, second]).Shift.Y, .0001f, "arms meet the opposite upper body");
         Same(default, FacingGuess.Align(pair, [first, Standing(.12f)]).Shift, "two exports of the same motion");
         Same(default, FacingGuess.Align(pair, [first, Standing(.16f, 2)]).Shift, "unrelated loop lengths");
-        Same(default, FacingGuess.Align(pair, [first, Standing(.16f, race: 1201)]).Shift, "unsupported body");
+        Same(default, FacingGuess.Align(pair, [first, Standing(.16f, race: 1901)]).Shift, "unsupported body");
         Same(default, FacingGuess.Align(pair, [first, second with { Place = Nudges[0] }]).Shift, "a hand placement");
         pair.Name = "Hug from behind";
         Same(default, FacingGuess.Align(pair, [first, second]).Shift, "a same-facing hug");

@@ -18,8 +18,8 @@ internal sealed class PenumbraLink : IDisposable
 {
     private const int BreakingVersion = 5;
     private const string Identity = "Plappy";
-    /// <summary>Over the user's own mods, whose priorities are rarely past two digits.</summary>
-    private const int Priority = 9999;
+    /// <summary>Over the user's own mods, even those with very high priorities.</summary>
+    private const int Priority = 2_000_000_000;
     private const int FirstGPose = 200;
 
     private readonly IPluginLog log;

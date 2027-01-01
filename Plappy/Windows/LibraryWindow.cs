@@ -319,8 +319,8 @@ internal sealed partial class LibraryWindow : ToolWindow
                 ? "Take a picture of every animation shown that has none"
                 : "Take preview pictures: enter GPose first and point the camera at your character", inGPose() && !job.Running && !director.Active))
             note = job.Start(shown.Where(each => each.Roles.Count > 1 && library.Note(each.Id)?.Picture == null).Select(each => each.Id)) ?? string.Empty;
-        if (Tool("move", FontAwesomeIcon.ArrowsAlt, "Move your character or a partner Plappy added"))
-            position.Toggle();
+        if (Tool("move", FontAwesomeIcon.ArrowsAlt, "Open character placement and Heels LivePose"))
+            position.ToggleMode(false);
         if (Tool("partners", FontAwesomeIcon.UserPlus, inGPose() ? "In GPose, partners are added with the animation you play" : "Partners on your screen: add someone only you see", !inGPose()))
             ImGui.OpenPopup("##partners");
         if (Tool("playlists", FontAwesomeIcon.List, "Playlists"))

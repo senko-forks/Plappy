@@ -47,6 +47,12 @@ internal static class SharedMoveScenarios
         host.Receive(one.Self, old, 0, host.StartAt);
         Same(Spot, host.Packet.Roles[1].Place, "a spot sent before the drag cannot pull them back");
         Tell(host, one);
+        Same(null, one.TakeMove(true, anchorReady: false), "a host redraw delays the move");
+        var waiting = Reply(one, default(Placement));
+        Same(0, waiting.SeenMove, "the move is still unacknowledged");
+        host.Receive(one.Self, waiting, 0, host.StartAt);
+        Same(Spot, host.Packet.Roles[1].Place, "a redraw does not undo the drag");
+        Tell(host, one);
         Same(Spot, one.TakeMove(true), "host moves partner");
         Tell(host, one);
         Same(null, one.TakeMove(true), "only once");
@@ -100,7 +106,8 @@ internal static class SharedMoveScenarios
         Same(null, two.TakeMove(true), "no delayed moves out of GPose");
         host.MovePartner(2, Spot);
         Tell(host, two);
-        Same(null, two.TakeMove(false), "the owner can turn off line-up before delivery");
+        Same(null, two.TakeMove(true, anchorReady: false), "host is redrawing again");
+        Same(null, two.TakeMove(false, anchorReady: false), "turning off line-up still declines a move during a redraw");
         host.Receive(two.Self, Reply(two, current: default(Placement)), 0, host.StartAt);
         Same(default, host.Packet.Roles[2].Place, "a declined move doesn't leave the host correcting their position");
         Same(null, two.TakeMove(true), "turning it back on applies nothing");

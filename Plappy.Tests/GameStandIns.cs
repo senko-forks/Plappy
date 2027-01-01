@@ -68,6 +68,16 @@ internal sealed class SlappyLink
         return Lives.RemoveAll(one => one.Spot == spot && (receive ? one.Giver : one.Receiver) == partner) > 0 ? null : "it isn't running any more.";
     }
 
+    public string? StartSelfDps(int spot)
+    {
+        Asked.Add($"self {spot}");
+        if (Answer == null)
+            Lives.Add((0, 0, spot, true));
+        return Answer;
+    }
+
+    public bool OpenDpsSettings() => Did("settings");
+
     public string? PoseByHand(int giver, int receiver, int spot)
     {
         Asked.Add($"pose {giver} {receiver} {spot}");

@@ -3,7 +3,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
     <PropertyGroup>
         <Authors>Luci</Authors>
-        <Version>1.1.2.0</Version>
+        <Version>1.1.4.0</Version>
         <AssemblyName>AntiRacistPlappy</AssemblyName>
         <RootNamespace>Plappy</RootNamespace>
         <Description>A library of partner animations that plays them on everyone taking part.</Description>
@@ -12,6 +12,8 @@
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     </PropertyGroup>
     <ItemGroup>
+        <ProjectReference Include="..\Ape\Ape\Ape.csproj" />
+        <ProjectReference Include="..\Ape\Ape.Game\Ape.Game.csproj" />
         <ProjectReference Include="..\LinkUi\LinkUi\LinkUi.csproj" />
     </ItemGroup>
     <ItemGroup>

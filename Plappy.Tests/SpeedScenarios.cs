@@ -702,12 +702,15 @@ internal static class SpeedScenarios
         var taken = host.Packet;
         host.Receive("uid1", Answer(), 0, 7000);
         Check(ReferenceEquals(taken, host.Packet), "once");
+        host.Receive("uid1", Answer() with { Ask = (.5f, 1) }, 0, 7000);
+        Same(taken.Pace, host.Packet.Pace, "an older request cannot undo the second one");
 
         Tell(6100);
         // Told by the fastest packet's difference, so 100 ms behind the host, as the start is.
         Check(joiner.Pace.Rate == .75f && Math.Abs(joiner.Pace.Seconds(There(9000)) - host.Pace.Seconds(9000)) < 1e-3, "the one who asked follows on the same clock");
         host.Turn(2, 10_000);
         Tell(10_050);
+        joiner.Receive("uid0", taken, 54_100, There(10_100));
         Check(joiner.Pace.Rate == 2 && Math.Abs(joiner.Pace.Seconds(There(20_000)) - host.Pace.Seconds(20_000)) < 1e-3, "and when the host sets it");
         joiner.Turn(.75f, There(21_000));
         Same((.75f, 3), joiner.Ask, "a speed from before can be asked for again");
@@ -725,7 +728,9 @@ internal static class SpeedScenarios
         Same(paced, joiner.Pace, "the same clock isn't read anew by a faster packet");
         host.Turn(1, 23_000);
         joiner.Receive("uid0", host.Packet with { Pace = host.Pace with { Since = long.MaxValue } }, 40_000, There(23_000));
-        Check(joiner.Pace.Since >= joiner.StartAt && joiner.Pace.Since <= There(23_000) + 10_000, "a time that can't be is held to one that can");
+        Same(paced, joiner.Pace, "a timestamp far beyond the host's clock is ignored");
+        joiner.Receive("uid0", host.Packet, 40_000, There(23_100));
+        Same(1f, joiner.Pace.Rate, "a valid change still reaches the player after an invalid timestamp");
         host.End("");
         host.Turn(2, 24_000);
         Same(1f, host.Pace.Rate, "nothing changes after the end");

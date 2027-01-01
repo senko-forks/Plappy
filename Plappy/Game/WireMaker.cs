@@ -161,18 +161,14 @@ internal sealed class WireMaker(string folder, Director director, PenumbraLink p
                 if (ModLibrary.Hash(file) is not { } hash)
                     throw new IOException("The animation file couldn't be read.");
                 clip.Cache = Path.Combine(folder, hash + ".plw");
-                if (File.Exists(clip.Cache))
-                {
-                    using var stream = File.OpenRead(clip.Cache);
-                    clip.Made = WireClip.Read(stream);
-                }
+                clip.Made = WireClip.Cached(clip.Cache);
                 // One sampled without a shaft is sampled again once there is a skeleton with it.
                 if (clip.Made is { Rigged: true })
                     clip.Done = true;
                 else
-                    waiting.Enqueue((clip, File.ReadAllBytes(file)));
+                    waiting.Enqueue((clip, AnimationFile.Read(file)));
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 clip.Problem = e.Message;
                 clip.Done = true;
@@ -218,8 +214,7 @@ internal sealed class WireMaker(string folder, Director director, PenumbraLink p
                 try
                 {
                     Directory.CreateDirectory(folder);
-                    using var stream = File.Create(clip.Cache);
-                    clip.Made.Write(stream);
+                    clip.Made.Save(clip.Cache);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {

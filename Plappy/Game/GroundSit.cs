@@ -51,7 +51,7 @@ internal sealed unsafe class GroundSit(EmoteBook book, PenumbraLink penumbra, ID
             name ??= data.GetFile(AnimPaths.Pap("c0101", Key))?.Data is { } own ? ClipMove.Name(own) : null;
             if (name == null || penumbra.Root is not { } root)
                 return null;
-            if (ClipMove.To(File.ReadAllBytes(file), name) is not { } moved)
+            if (ClipMove.To(AnimationFile.Read(file), name) is not { } moved)
                 return copies[stamp] = null;
             var folder = Directory.CreateDirectory(Path.Combine(root, Folder));
             folder.Attributes |= FileAttributes.Hidden;

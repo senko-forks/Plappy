@@ -200,7 +200,7 @@ internal sealed class SettingsWindow : ToolWindow
 
     private void SaveAfterEdit()
     {
-        if (ImGui.IsItemDeactivatedAfterEdit())
+        if (ImGui.IsItemDeactivated())
             save();
     }
 

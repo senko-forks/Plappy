@@ -27,8 +27,11 @@ internal abstract record CastPick
     /// <summary>Your copy there.</summary>
     internal sealed record You : CastPick;
 
-    /// <summary>An actor already in the scene.</summary>
-    internal sealed record Actor(int Index, nint Address) : CastPick;
+    /// <summary>The game can reuse both the slot and the address when a Plappy partner is replaced.</summary>
+    internal sealed record Actor(int Index, nint Address, int? CastId = null) : CastPick
+    {
+        public bool Matches(nint address, int? castId) => Address != 0 && Address == address && CastId == castId;
+    }
 
     /// <summary>A partner Plappy adds.</summary>
     internal sealed record New(CastSource Source) : CastPick;
@@ -39,6 +42,16 @@ internal abstract record CastPick
 /// no source is you or a scene actor.
 /// </summary>
 internal readonly record struct CastSeat(int Standing, CastSource? Spawn);
+
+/// <summary>Client-only actors reuse slot addresses and object IDs. Compare the name and home world we actually assigned too.</summary>
+internal sealed class SpawnIdentity(ReadOnlySpan<byte> name, ushort world)
+{
+    private readonly byte[] assigned = UntilZero(name).ToArray();
+
+    public bool Matches(ReadOnlySpan<byte> current, ushort homeWorld) => homeWorld == world && UntilZero(current).SequenceEqual(assigned);
+
+    private static ReadOnlySpan<byte> UntilZero(ReadOnlySpan<byte> bytes) => bytes.IndexOf((byte)0) is >= 0 and var end ? bytes[..end] : bytes;
+}
 
 /// <summary>Who takes which role of an animation in GPose. No game access: the offline tests compile this file.</summary>
 internal static class CastPlan

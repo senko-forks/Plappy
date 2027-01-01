@@ -60,6 +60,10 @@ internal sealed class PlayingState
 
     /// <summary>Whether the handles in the world are shown.</summary>
     public bool Handles { get; set; }
+    public bool KeepPositions { get; set; }
+    public bool LockMovement { get; set; }
+    public string? MovementLockProblem { get; set; }
+    public bool LivePose { get; set; }
 
     public SlappyState Slappy { get; } = new();
 
@@ -76,6 +80,9 @@ internal struct PlayingActions
 
     /// <summary>Opens or closes the handles in the world.</summary>
     public bool Handles;
+    public bool KeepPositions;
+    public bool LockMovement;
+    public bool LivePose;
 
     /// <summary>A new speed.</summary>
     public float? Speed;
@@ -101,6 +108,8 @@ internal struct PlayingActions
 
     /// <summary>Slappy's DPS from the giver to the receiver (object indices) at a spot, by Slappy's number: to end if it runs, otherwise to start.</summary>
     public (int Giver, int Receiver, int Spot)? Dps;
+
+    public bool DpsSettings;
 
     /// <summary>
     /// One of Slappy's heart buttons was pressed: 0 climax, 1 cum or squirt, 2 clean up, 3 push out. With the two who are picked (object

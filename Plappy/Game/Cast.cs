@@ -144,6 +144,8 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
     /// <summary>In the order they were added, the failed ones too until they are removed.</summary>
     public IReadOnlyList<CastActor> Actors => members;
 
+    public int ReadyRevision { get; private set; }
+
     /// <summary>The partner at an object index; null for any other actor.</summary>
     public CastActor? Of(int index) => At(index);
 
@@ -323,6 +325,9 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
         if (member.Copies)
         {
             penumbra.SetParent(index, penumbra.ParentOf(from) is >= 0 and var parent ? parent : from);
+            // The spawner's second copy made this actor its own parent in Customize+ too.
+            if (!sizes.FollowPlayer(index))
+                Missed(member, "your body sizes (Customize+)");
             return null;
         }
         // Whatever is assigned to it would be assigned to that one.
@@ -475,7 +480,10 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
                 member.Gone |= !member.Redrawn || !drawn || waited > RedrawTime;
                 // Drawn for this long with another body than Glamourer names, that is the one they have.
                 if (member.Gone && member.Frames >= LookFrames && (Settled(member.Index) || drawn && waited > BodyWait))
+                {
                     Begin(member, CastStage.Ready);
+                    ReadyRevision++;
+                }
                 else if (waited > LookLimit)
                     Fail(member, $"{member.Label} never appeared again with their look.");
                 return;
@@ -500,9 +508,21 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
             Fail(member, member.File.Result.Problem ?? "The MCDF file couldn't be read.");
             return;
         }
+        // The source can be redrawn and the area can fill up while the file is unpacking.
         if (!Holds(member.Original))
         {
             Fail(member, "Your character isn't here any more.");
+            return;
+        }
+        if (ActorPlayer.Skeleton(player.At(member.Original.Index)) == null)
+        {
+            if (waited > ReadLimit)
+                Fail(member, "Your character isn't drawn.");
+            return;
+        }
+        if (PartnerSpawner.Crowded(player.At(member.Original.Index)))
+        {
+            Fail(member, Crowded);
             return;
         }
         member.Header = load.Header;
@@ -545,20 +565,17 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
 
     /// <summary>
     /// Makes a copy someone of their own: files or a design for the partner alone would otherwise go on who it was copied from as well. By the
-    /// name it was spawned with it gets their look back: the files it is drawn with, their Glamourer state and their Customize+ profile. The
-    /// caller draws it again. Its collection, or null when that didn't work.
+    /// name it was spawned with it gets their files and Glamourer state back. Keep the separate Customize+ link to the player.
+    /// A temporary profile on a linked actor would replace the player's own. The caller draws it again.
     /// </summary>
     private Guid? Untie(Member member)
     {
         var state = glamourer.State(member.Index);
-        var profile = sizes.Read(member.Index);
         if (penumbra.CopyOf(member.Index, member.Name, true, member.Wardrobe is { IsCompletedSuccessfully: true } read ? read.Result : null) is not { } collection)
             return null;
         (member.Collection, member.Looked) = (collection, true);
         if (state != null)
             glamourer.Put(member.Index, state);
-        if (profile != null)
-            member.Profile = sizes.Put(member.Index, profile);
         return collection;
     }
 
@@ -582,7 +599,15 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
 
     private static void Begin(Member member, CastStage stage) => (member.Stage, member.Since, member.Frames, member.Gone) = (stage, 0, 0, false);
 
-    private static void Fail(Member member, string why) => (member.Stage, member.Problem) = (CastStage.Failed, why);
+    private void Fail(Member member, string why)
+    {
+        if (member.Stage == CastStage.Ready)
+            ReadyRevision++;
+        (member.Stage, member.Problem) = (CastStage.Failed, why);
+        // A failed manual addition can stay in the list. No actor needs the extracted files yet.
+        if (member.Index < 0)
+            Drop(member);
+    }
 
     private static void Missed(Member member, string what)
     {
@@ -662,11 +687,8 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
     }
 
     /// <summary>Has Penumbra give a name what it had before Plappy's collection, through an actor that passes for it.</summary>
-    private bool GiveBack(int index, string name, ushort world)
-    {
-        spawner.Rename(index, name, world);
-        return assignments.TakeBack(name, world, () => penumbra.AssignedTo(index), previous => penumbra.Assign(index, previous));
-    }
+    private bool GiveBack(int index, string name, ushort world) =>
+        spawner.Rename(index, name, world) && assignments.TakeBack(name, world, () => penumbra.AssignedTo(index), previous => penumbra.Assign(index, previous));
 
     /// <summary>
     /// Undoes the assignments that other partners left: gone by themselves, or while Penumbra was away, also in an earlier session. Not for a name
@@ -677,7 +699,7 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
     {
         // The one leaving is still in the scene, so its own name isn't among them either.
         var left = assignments.Left(name => Here(name));
-        if (left.Count == 0 || !penumbra.Ready)
+        if (left.Count == 0 || !penumbra.Ready || spawner.At(leaving.Index) == null)
             return;
         // A copy still counts as who it was copied from, whose own assignment this would take away.
         if (leaving.Copies)
@@ -693,9 +715,13 @@ internal sealed unsafe class Cast(Configuration config, PresetBook presets, Part
     {
         if (member.File is not { } file)
             return;
-        member.Reading!.Cancel();
+        member.File = null;
+        var reading = member.Reading!;
+        member.Reading = null;
+        reading.Cancel();
         dropping = Task.WhenAll(dropping, file.ContinueWith(done =>
         {
+            reading.Dispose();
             if (done is { IsCompletedSuccessfully: true, Result: ({ } load, _) } && Folders.Drop(load.Folder) is { } problem)
                 log.Debug($"An MCDF's files couldn't be deleted: {problem}");
         }, TaskScheduler.Default));

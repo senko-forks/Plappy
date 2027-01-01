@@ -8,6 +8,7 @@ using FFXIVClientStructs.FFXIV.Client.Game.Event;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
+using Plappy.Library;
 using ObjectKind = FFXIVClientStructs.FFXIV.Client.Game.Object.ObjectKind;
 
 namespace Plappy.Game;
@@ -36,6 +37,8 @@ internal sealed unsafe class PartnerSpawner : IDisposable
 
     private sealed record Spawn(ushort Slot, int Index, nint Address, bool Posed)
     {
+        // Absent only while Make can still roll back the freshly allocated slot.
+        public SpawnIdentity? Identity;
         // When it was let go of; 0 while it is somebody's.
         public long Since;
     }
@@ -59,6 +62,8 @@ internal sealed unsafe class PartnerSpawner : IDisposable
         }
         catch (Exception e)
         {
+            guard?.Dispose();
+            guard = null;
             log.Warning(e, "This game version doesn't have the function a spawned partner needs guarded, so none are spawned.");
         }
     }
@@ -105,6 +110,7 @@ internal sealed unsafe class PartnerSpawner : IDisposable
             // The copy has no home world, and Glamourer knows nobody without one.
             if (Control.GetLocalPlayer() is var you && you != null)
                 character->HomeWorld = you->HomeWorld;
+            spawn.Identity = new SpawnIdentity(character->GameObject.Name, character->HomeWorld);
             Move(character, source->GameObject.Position, source->GameObject.Rotation);
             if (spawn.Posed)
                 EventFramework.Instance()->EventSceneModule.EventGPoseController.AddCharacterToGPose(character);
@@ -165,13 +171,17 @@ internal sealed unsafe class PartnerSpawner : IDisposable
     }
 
     /// <summary>Makes a spawn pass for someone else: Penumbra knows a character by its name and home world.</summary>
-    public void Rename(int index, string name, ushort world)
+    public bool Rename(int index, string name, ushort world)
     {
-        var character = At(index);
+        if (spawns.Find(spawn => spawn.Index == index && spawn.Since == 0) is not { } spawn)
+            return false;
+        var character = Held(spawn);
         if (character == null)
-            return;
+            return false;
         character->GameObject.SetName(name);
         character->HomeWorld = world;
+        spawn.Identity = new SpawnIdentity(character->GameObject.Name, character->HomeWorld);
+        return character->GameObject.NameString == name && character->HomeWorld == world;
     }
 
     public Character* At(int index) => spawns.Find(spawn => spawn.Index == index && spawn.Since == 0) is { } spawn ? Held(spawn) : null;
@@ -217,8 +227,13 @@ internal sealed unsafe class PartnerSpawner : IDisposable
     {
         if (spawns.Count == 0)
             return;
-        foreach (var spawn in spawns.Where(spawn => spawn.Since != 0 && (Environment.TickCount64 - spawn.Since >= Hidden || Leaving)).ToArray())
-            Remove(spawn);
+        for (var i = spawns.Count - 1; i >= 0; i--)
+        {
+            var spawn = spawns[i];
+            // Forget a vacated slot immediately, even during the delay for the renderer.
+            if (spawn.Since != 0 && (Held(spawn) == null || Environment.TickCount64 - spawn.Since >= Hidden || Leaving))
+                Remove(spawn);
+        }
     }
 
     private void Clear()
@@ -255,8 +270,14 @@ internal sealed unsafe class PartnerSpawner : IDisposable
     // Only while its slot still holds the same actor.
     private static Character* Held(Spawn spawn)
     {
-        var character = (Character*)ClientObjectManager.Instance()->GetObjectByIndex(spawn.Slot);
-        return (nint)character == spawn.Address ? character : null;
+        var manager = ClientObjectManager.Instance();
+        if (manager == null)
+            return null;
+        var character = (Character*)manager->GetObjectByIndex(spawn.Slot);
+        if (character == null || (nint)character != spawn.Address || character->GameObject.ObjectIndex != spawn.Index ||
+            character->GameObject.ObjectKind == ObjectKind.None)
+            return null;
+        return spawn.Identity == null || spawn.Identity.Matches(character->GameObject.Name, character->HomeWorld) ? character : null;
     }
 
     private void Guarded(nint effects, float target)

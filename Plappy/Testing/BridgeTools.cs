@@ -417,7 +417,7 @@ internal sealed unsafe class BridgeTools : IDisposable
             return new CastPick.New(Source(text));
         if (!int.TryParse(text["actor:".Length..], out var index) || player.At(index) is var character && character == null)
             throw new ArgumentException($"Nobody is at '{text}'.");
-        return new CastPick.Actor(index, (nint)character);
+        return new CastPick.Actor(index, (nint)character, cast.Of(index)?.Id);
     }
 
     private static CastSource Source(string text) => text switch

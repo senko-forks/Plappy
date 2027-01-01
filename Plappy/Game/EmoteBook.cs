@@ -14,6 +14,7 @@ internal sealed class EmoteBook
     private readonly Dictionary<string, TimelineInfo> timelines = new(StringComparer.Ordinal);
     // Several rows can share a key: a pose's own, and one per emote that plays it.
     private readonly Dictionary<ushort, string> keys = [];
+    private readonly HashSet<ushort> standingOnly = [];
     private readonly Dictionary<string, ushort> poses = new(StringComparer.Ordinal);
     private readonly PapLoadTable? table;
 
@@ -34,6 +35,8 @@ internal sealed class EmoteBook
             var name = emote.Name.ExtractText();
             if (name.Length == 0)
                 continue;
+            if (emote.ActionTimeline.Skip(2).All(timeline => timeline.RowId == 0))
+                standingOnly.Add((ushort)emote.RowId);
             // The standing loop, the way into it, then the sitting versions.
             for (var i = 0; i < Math.Min(4, emote.ActionTimeline.Count); i++)
                 if (emote.ActionTimeline[i].RowId > 0 && emote.ActionTimeline[i].ValueNullable is { } timeline)
@@ -80,6 +83,8 @@ internal sealed class EmoteBook
 
     /// <summary>The emote that plays <paramref name="key"/> (its loop or the clip leading into it), 0 when none does.</summary>
     public ushort EmoteOf(string key) => Timeline(key)?.Emote is > 0 and var own ? own : Timeline(AnimPaths.BaseKey(key) + "_start")?.Emote ?? 0;
+
+    public bool NeedsStanding(string key) => Timeline(key) is { Loops: true } && standingOnly.Contains(EmoteOf(key)) && AnimPaths.PoseOf(key).Posture == Posture.Emote;
 
     /// <summary>The emote the game keeps for the numbered pose of <paramref name="key"/>, 0 for anything else.</summary>
     public ushort PoseEmote(string key) => poses.GetValueOrDefault(AnimPaths.BaseKey(key));

@@ -306,6 +306,7 @@ internal sealed class PreviewWindow : ToolWindow
         state.Who = did.Who ?? state.Who;
         state.Sensitivity = did.Sensitivity ?? state.Sensitivity;
         state.Handles ^= did.Handles;
+        state.KeepPositions ^= did.KeepPositions;
         state.Facing += did.Turn;
         ActSlappy(did);
         ActQueue(did.Queue);

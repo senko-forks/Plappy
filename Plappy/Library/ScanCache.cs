@@ -62,13 +62,31 @@ internal sealed class ScanCache
                     kept.Mods = new(kept.Mods, StringComparer.OrdinalIgnoreCase);
                     kept.Motions = new(kept.Motions, StringComparer.OrdinalIgnoreCase);
                     kept.Places = new(kept.Places, StringComparer.OrdinalIgnoreCase);
-                    return kept;
+                    if (kept.Mods.All(pair => Usable(pair.Key, pair.Value)) && kept.Motions.All(pair => ValidPath(pair.Key) && pair.Value?.File != null) &&
+                        kept.Places.Values.All(place => place != null))
+                        return kept;
                 }
             }
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or ArgumentException) { }
         return new ScanCache { Root = root };
     }
+
+    // The first result is shown before Refresh. A partial record mustn't stop that scan or every later one.
+    private static bool Usable(string folder, CachedMod? entry)
+    {
+        if (entry?.Meta == null || !ValidPath(folder) || entry.Skeletons?.Values.Any(files => files == null || !files.TrueForAll(ValidPath)) == true)
+            return false;
+        if (entry.Mod is not { } mod)
+            return true;
+        return string.Equals(folder, mod.Folder, StringComparison.OrdinalIgnoreCase) && mod.Name != null && mod.Author != null && Option(mod.Default) &&
+            mod.Groups != null && mod.Groups.All(group => group?.Name != null && group.Options != null && group.Options.All(Option) &&
+                group.Containers != null && group.Containers.All(Option));
+
+        static bool Option(ModOption? option) => option?.Name != null && option.Files != null && option.Files.Values.All(ValidPath);
+    }
+
+    private static bool ValidPath(string? path) => !string.IsNullOrEmpty(path) && !path.Contains('\0');
 
     /// <summary>Writes it if anything changed, beside the old one first, so a crash never leaves half a file.</summary>
     public void Save(string file)
@@ -154,14 +172,14 @@ internal sealed class ScanCache
             if (FileStamp.Of(full) is not { } stamp)
                 return null;
             string? motion;
-            var bytes = File.ReadAllBytes(full);
+            var bytes = AnimationFile.Read(full);
             try { motion = of(bytes); }
             catch (Exception e) when (e is InvalidDataException or ArgumentException) { motion = null; }
             Motions[file] = new CachedMotion(stamp, motion, ClipMove.Timing(bytes, bytes.Length));
             dirty = true;
             return motion;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return null;
         }

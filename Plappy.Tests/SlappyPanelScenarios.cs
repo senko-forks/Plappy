@@ -68,6 +68,10 @@ internal static class SlappyPanelScenarios
         Splashes(director, slappy, panel);
         panel.SetSpeed(2.5f);
         Check(slappy.Pace == 2.5f && panel.Speed == 2.5f, "the speed shows at once");
+
+        slappy.Answer = null;
+        Same(null, panel.Toggle(0, 0, 4), "Self also works during a shared animation");
+        Check(slappy.Asked[^1] == "self 4" && panel.Running.Contains(new PanelDps(0, 0, 4, true)), "the link is between you and yourself");
     }
 
     private static void Splashes(Director director, SlappyLink slappy, SlappyPanel panel)
@@ -138,9 +142,13 @@ internal static class SlappyPanelScenarios
         Check(slappy.Asked.SequenceEqual(["clean 202", "climax 202", "clean 200", "clean 200"]), "and only they are asked");
 
         (_, slappy, panel) = Play(true, You(200));
-        Check(panel is { Hearts: 14, Problem: "Nobody else is in this animation." }, "alone there is no DPS, but the rest of the heart");
+        Check(panel is { Hearts: 14, Problem: null }, "solo GPose has Self and the rest of the heart");
         Check(panel.Press(1, 200, 200) && panel.Press(2, 200, 200) && panel.Press(3, 200, 200), "for one who is both");
         Check(slappy.Asked.SequenceEqual(["climax 200", "clean 200", "push 200"]), "who is asked once each time");
+        Same(null, panel.Toggle(200, 200, 3), "start Self for the posed actor");
+        Check(slappy.Asked[^1] == "pose 200 200 3" && panel is { Hearts: 15, Paces: true, Running: [(200, 200, 3, true)] }, "it enables climax and speed");
+        Same(null, panel.Toggle(200, 200, 3), "end Self for the posed actor");
+        Check(slappy.Asked[^1] == "unpose 200 200 3" && !panel.Paces, "unpose exactly that hand");
     }
 
     /// <summary>Outside GPose, with partners only this screen shows.</summary>
@@ -162,6 +170,14 @@ internal static class SlappyPanelScenarios
         slappy.Asked.Clear();
         Check(panel.Press(1, 0, 210) && panel.Press(2, 211, 0) && panel.Press(3, 210, 0), "the others");
         Check(slappy.Asked.SequenceEqual(["heart 1", "climax 210", "clean 211", "heart 2", "heart 3"]), "you by your heart, they by theirs");
+
+        Same(null, panel.Toggle(0, 0, 3), "a world cast still uses live Self for the player");
+        Same("self 3", slappy.Asked[^1], "the player is not a guest actor");
+        Same(null, panel.Toggle(210, 210, 4), "a guest can use posed Self");
+        Same("pose 210 210 4", slappy.Asked[^1], "by the guest's index");
+        Check(panel.Running.Contains(new PanelDps(0, 0, 3, true)) && panel.Running.Contains(new PanelDps(210, 210, 4, true)), "both kinds of Self show in the same cast");
+        Same(null, panel.Toggle(0, 0, 3), "the live Self toggle ends it here too");
+        Check(!panel.Running.Contains(new PanelDps(0, 0, 3, true)) && panel.Running.Contains(new PanelDps(210, 210, 4, true)), "the guest keeps their hand");
     }
 
     public static void Refused()
@@ -169,7 +185,8 @@ internal static class SlappyPanelScenarios
         var (director, slappy, panel) = Play(false, You(), Other("Ann", 12, 1), Other("Bea", 14, 2));
         Same("Outside GPose, one of the two has to be you.", panel.Toggle(12, 14, 0), "not between two others");
         Same("Pick two people of this animation.", panel.Toggle(0, 30, 0), "nor with someone else");
-        Same("Pick two people of this animation.", panel.Toggle(0, 0, 3), "nor alone");
+        Same("Self DPS is only available for your own character here.", panel.Toggle(12, 12, 3), "live Self cannot affect the partner");
+        Same("Self DPS uses the left or right hand.", panel.Toggle(0, 0, 2), "other spots cannot be used for Self");
         Check(director.Left.Count == 0 && slappy.Asked.Count == 0, "and nothing was asked");
 
         (director.InGPose, director.Aside) = (true, true);
@@ -180,7 +197,10 @@ internal static class SlappyPanelScenarios
 
         slappy.DpsOn = false;
         Same("DPS is off in Slappy & Grabby.", panel.Toggle(0, 12, 0), "switched off");
+        Same("DPS is off in Slappy & Grabby.", panel.Toggle(0, 0, 3), "it also blocks Self");
         Check(panel is { Available: true, DpsOn: false, Problem: null }, "which the switch itself says");
+        Check(panel.OpenDpsSettings() && slappy.Asked is ["settings"], "DPS settings open even with DPS off");
+        slappy.Asked.Clear();
         slappy.Loaded = false;
         slappy.Lives.Add((0, 12, 0, true));
         Same("Slappy & Grabby is missing or too old.", panel.Toggle(0, 12, 0), "an older Slappy");
@@ -195,8 +215,12 @@ internal static class SlappyPanelScenarios
         Same("The animation hasn't started yet.", panel.Toggle(0, 12, 0), "and before the next");
         Check(!panel.Press(2, 0, 12) && slappy.Asked.Count == 0, "nothing was asked in all of that");
 
-        (_, _, panel) = Play(false, You());
-        Same("Nobody else is in this animation.", panel.Problem, "alone");
+        (_, slappy, panel) = Play(false, You());
+        Same(null, panel.Problem, "Self can be used while playing alone");
+        Same(null, panel.Toggle(0, 0, 3), "start Self on the left hand");
+        Check(panel is { Paces: true, Running: [(0, 0, 3, true)] } && slappy.Asked is ["self 3"], "the speed and running state include the solo link");
+        Same(null, panel.Toggle(0, 0, 3), "toggle the hand off");
+        Check(panel is { Paces: false, Running.Count: 0 } && slappy.Asked[^1] == "end 0 3 False", "only that link ends");
     }
 
     public static void Seldom()

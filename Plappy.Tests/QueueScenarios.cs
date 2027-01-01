@@ -302,7 +302,9 @@ internal static class QueueScenarios
         Tell(500);
         Check(host.Packet.Queue == null && Seen(joined[0]) == "", "and the last one");
         Check(!joined[0].QueueHidden, "nothing is hidden then");
-        joined[0].Receive("uid0", host.Packet with { Queue = new ToldQueue(2, []) }, 0, 0);
+        joined[0].Receive("uid0", host.Packet with { Queue = new ToldQueue(2, []) }, 50_200, 50_600);
+        Check(!joined[0].QueueHidden, "a delayed playlist cannot replace a newer empty one");
+        joined[0].Receive("uid0", host.Packet with { Queue = new ToldQueue(2, []) }, 50_100, 50_700);
         Check(joined[0].QueueHidden, "but there may be some nobody could be told of");
 
         // Of two people, the host needn't say what the other one knows.

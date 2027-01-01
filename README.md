@@ -30,6 +30,13 @@ A Dalamud plugin for partner animations. It finds the ones in your Penumbra mods
 - **Partners outside GPose:** pick **On my screen** in the roles, or the add-partner button above the tiles, to play with partners only you see. You play your role for real, they come from the same sources as in GPose, and you can bring them over, move and remove them. A partner that came with an animation leaves when it ends; one you added with the button stays until you remove them, change zones or open GPose. Slappy & Grabby's DPS works with them too.
 - **DPS:** an animation can start Slappy & Grabby's DPS and end it when it ends. Plappy picks who gives and who receives, or you set it under **Edit roles**.
 - **Position** lets you move and turn with the pad, lever, dial or in-world handles. You can save your own position with the animation.
+- **Lock movement** is in **Now Playing → Move**. Turn it on to prevent accidental movement from stopping playback outside GPose. Plappy's placement controls still work, and the switch remembers your choice.
+- Ending playback outside GPose also ends the vanilla emote or pose loop for your role and returns your character to idle.
+- **LivePose** opens in **Reach** outside GPose. Enable LivePose in Simple Heels and open **Move → LivePose** or type `/plappy pose`. Pick a hand or foot. **Drag** moves it with the arrows while APE bends the arm or leg. **Rotate** turns the hand or foot with the rings.
+- **Bones** shows clickable joints on your character. Filter by body, face or hair. Click a dot to select a joint and drag a ring to rotate it. Click overlapping dots again to cycle through them.
+- Bone edits clear when playback stops. **Save pose with placement** stores the rotations in Plappy for your role and placement in this animation. Plappy restores them on replay. Playing the emote elsewhere leaves them off. To remove a saved pose, choose **Clear pose** and save it with placement again.
+- **Hand contact** follows a spot on a moving body. In **Reach → Drag**, select a hand, choose **Your body**, a Plappy partner, or your targeted character, then choose **Place hand on body** and click skin or clothing. APE fits the palm and fingers to the surface. The hold continues with the window closed and ends with playback. Hand contacts are temporary. **Release hand** returns that hand to its animated pose.
+- During a shared Plappy animation, contacts on yourself or another participant are shared automatically when everyone has a compatible Plappy. Each client uses Heels LivePose and APE to follow the selected spot on its own copy of the character. The clicked skin or clothing must match there. Contacts on cast actors and characters outside the shared animation stay local.
 - **Move outside Plappy** is optional. In `/plappy settings` under **Playing**, enable **Show Move for loops outside Plappy**. When you start a looping emote, sit or lie down, a small overlay lets you move and turn yourself with Simple Heels. Drag its background to reposition it. Close it to hide it for the current loop.
 
 ## Playing with others
@@ -42,7 +49,7 @@ While the animation plays, open **Move** and choose **Self**, a partner by name,
 
 The host and each partner you move need an updated Plappy. Partners need **Line up with Simple Heels** enabled and must be sitting, lying down or in a looping emote. Turn that setting off to prevent partners from moving you. These temporary offsets end with the animation.
 
-If your partner doesn't have the mod, the sync plugin you both use sends them the animation. Plappy itself never sends a file. Walking or jumping stops the animation for everyone. Adjusting positions with **Move** keeps it playing. Nothing plays in combat, in PvP, or while you're busy.
+If your partner doesn't have the mod, the sync plugin you both use sends them the animation. Plappy itself never sends a file. Walking or jumping stops the animation for everyone when movement is unlocked. Adjusting positions with **Move** keeps it playing. Nothing plays in combat, in PvP, or while you're busy.
 
 For chair animations, stand near the seat you want. With **Use your real emotes and poses** on, each player in a chair role automatically uses `/sit`. The game picks the nearest usable seat, and Plappy lines the partners up with whoever started the animation. If you're already seated, you keep your chair.
 
@@ -55,6 +62,7 @@ People around you see the animation too, through the same sync plugins. If the g
 | `/plappy` | Opens or closes Plappy's window: the library, or while an animation plays whichever of library and control panel you had last |
 | `/plappy stop` | Ends what plays |
 | `/plappy move` | Opens the position controls for you and your partners |
+| `/plappy pose` | Opens the LivePose bone editor for your character |
 | `/plappy settings` | Opens the settings |
 
 ## Building

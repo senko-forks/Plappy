@@ -17,6 +17,8 @@ internal static class ViewSwitchScenarios
         private int heart;
         // For how many frames a partner's next one is still waited for.
         private int waits;
+        private int run;
+        private int? partnerRun;
 
         public Screen(bool open, bool folded = false)
         {
@@ -52,13 +54,14 @@ internal static class ViewSwitchScenarios
         public Screen Frame(int count = 1)
         {
             for (; count > 0; count--)
-                views.Frame(Plays || waits-- > 0);
+                views.Frame(Plays || waits-- > 0, partnerRun);
             return this;
         }
 
-        public Screen Start()
+        public Screen Start(bool partner = false)
         {
             Plays = true;
+            partnerRun = partner ? ++run : null;
             return Frame();
         }
 
@@ -67,14 +70,14 @@ internal static class ViewSwitchScenarios
 
         public Screen End()
         {
-            (Plays, waits) = (false, 0);
+            (Plays, waits, partnerRun) = (false, 0, null);
             return Frame();
         }
 
         /// <summary>A partner left for the next one, whose invitation comes within <paramref name="frames"/> or not at all.</summary>
         public Screen Switching(int frames = 100)
         {
-            (Plays, waits) = (false, frames);
+            (Plays, waits, partnerRun) = (false, frames, null);
             return Frame();
         }
 
@@ -267,6 +270,15 @@ internal static class ViewSwitchScenarios
     /// <summary>A partner switches to theirs: nothing plays until their invitation is there, but it is about to.</summary>
     public static void Partner()
     {
+        var closed = new Screen(false).Start(partner: true);
+        Shows("panel", closed, "joining a partner animation opens the panel");
+        Shows("none", closed.Hide().Frame(100), "dismissing the panel keeps it closed for this animation");
+        Shows("none", closed.Switching(), "waiting for the next invitation keeps it closed");
+        Shows("panel", closed.Start(partner: true), "the next partner animation opens it again without an idle frame");
+        Shows("none", closed.End(), "an automatically opened panel closes when playback ends");
+
+        Shows("library+heart", new Screen(true).Start(partner: true), "a partner animation uses the existing transition from an open library");
+
         var open = new Screen(true).Started().Switching();
         Shows("panel", open, "the library was open at the start: the panel stays");
         Shows("panel", open.Frame(50), "as long as it takes");
@@ -280,8 +292,7 @@ internal static class ViewSwitchScenarios
         Shows("none", command.End(), "and no library after it");
 
         var dock = new Screen(true).Started().Library().Switching();
-        Shows("library", dock.Started(), "the library with the dock stays too");
-        Shows("none", new Screen(true).Started().Hide().Switching().Started(), "and what was hidden stays so");
+        Shows("library", dock.Start(partner: true), "the library with the dock stays too");
 
         Shows("library", new Screen(true).Started().Switching().Frame(100), "it never came: the panel closes, and the library is back as after any end");
         var late = new Screen(false).Started().Command().Switching().Frame(100);

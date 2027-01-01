@@ -9,6 +9,18 @@ namespace Plappy.Game;
 /// </summary>
 internal static class GameCamera
 {
+    /// <summary>Unproject a viewport click through the game's perspective camera.</summary>
+    public static (Vector3 Origin, Vector3 Direction)? Ray(Vector2 mouse, Vector2 origin, Vector2 size)
+    {
+        if (size.X <= 0 || size.Y <= 0 || Read() is not { } camera ||
+            !Matrix4x4.Invert(camera.View, out var world) || !Matrix4x4.Invert(camera.Projection, out var eye))
+            return null;
+        var uv = (mouse - origin) / size;
+        var clip = Vector4.Transform(new Vector4(2 * uv.X - 1, 1 - 2 * uv.Y, .5f, 1), eye);
+        var direction = Vector3.TransformNormal(new Vector3(clip.X, clip.Y, clip.Z) / clip.W, world);
+        return direction.LengthSquared() is > 0 and < float.PositiveInfinity ? (world.Translation, Vector3.Normalize(direction)) : null;
+    }
+
     /// <summary>The view and the projection; null without a camera.</summary>
     public static unsafe (Matrix4x4 View, Matrix4x4 Projection)? Read()
     {

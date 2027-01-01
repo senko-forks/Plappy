@@ -23,6 +23,11 @@ internal static class ChairSitScenarios
         Check(!chair.Snapped(Posture.Chair, false), "the new start stays put");
         Check(new ChairSit().Settled(Posture.Chair, 0, Sit), "keep a chair between animations");
         Same(1, asks, "never toggle a chair off");
+        Check(ChairSit.Carry(Posture.Chair, "emote/s_pose02_loop", true), "another chair role keeps the current seat");
+        Check(!ChairSit.Carry(Posture.Chair, null, true) && !ChairSit.Carry(Posture.Chair, "resident/idle", true),
+            "a stop, unknown successor or standing role releases the seat");
+        Check(!ChairSit.Carry(Posture.Ground, "emote/sit", true) && !ChairSit.Carry(Posture.Chair, "emote/sit", false),
+            "no handoff for a ground fallback or with real emotes off");
 
         var ground = new ChairSit();
         Check(!ground.Settled(Posture.Ground, 0, Sit) && !ground.Settled(Posture.Stand, Wait, Sit), "Sit stood us up, ask from standing");

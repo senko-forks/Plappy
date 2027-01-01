@@ -10,6 +10,10 @@ internal sealed class Category
     public string Name { get; set; } = string.Empty;
 }
 
+internal sealed record SavedBoneTurn(string Name, int Partial, float X, float Y, float Z, float W);
+internal enum PosePlacement { Offset, Joined, Cast }
+internal sealed record SavedPose(PosePlacement Placement, int Role, List<SavedBoneTurn> Turns);
+
 /// <summary>What the user set on one animation.</summary>
 internal sealed class AnimationNote
 {
@@ -38,12 +42,49 @@ internal sealed class AnimationNote
     /// </summary>
     public Dictionary<int, Placement> Places { get; set; } = [];
 
-    public bool Empty => !Favourite && Categories.Count == 0 && Picture == null && Custom == null && !Hidden && Offsets.Count == 0 && Spots.Count == 0 && Places.Count == 0;
+    public List<SavedPose> Poses { get; set; } = [];
+
+    public void ForgetPersonalPlaces(int role)
+    {
+        Offsets.Remove(role);
+        Spots.Remove(role);
+        Poses.RemoveAll(p => p.Role == role && p.Placement != PosePlacement.Cast);
+    }
+
+    public void KeepPose(PosePlacement placement, int role, List<SavedBoneTurn> turns)
+    {
+        Poses.RemoveAll(p => p.Placement == placement && p.Role == role);
+        if (turns.Count != 0)
+            Poses.Add(new(placement, role, turns));
+    }
+
+    public bool Empty => !Favourite && Categories.Count == 0 && Picture == null && Custom == null && !Hidden && Offsets.Count == 0 && Spots.Count == 0 && Places.Count == 0 && Poses.Count == 0;
+
+    /// <summary>While the file was locked the user could see only a blank note. Keep unrelated saved fields.</summary>
+    public void MergeSaved(AnimationNote saved)
+    {
+        Favourite |= saved.Favourite;
+        Hidden |= saved.Hidden;
+        Picture ??= saved.Picture;
+        Custom ??= saved.Custom;
+        Categories.AddRange(saved.Categories.Except(Categories));
+        foreach (var (role, place) in saved.Offsets)
+            Offsets.TryAdd(role, place);
+        foreach (var (role, place) in saved.Spots)
+            Spots.TryAdd(role, place);
+        foreach (var (role, place) in saved.Places)
+            Places.TryAdd(role, place);
+        foreach (var pose in saved.Poses)
+            if (!Poses.Any(next => next.Role == pose.Role && next.Placement == pose.Placement))
+                Poses.Add(pose);
+    }
 
     /// <summary>The roles were changed: <paramref name="from"/> holds where each was before, -1 for a new one. The saved places go along.</summary>
     public void MoveRoles(IReadOnlyList<int> from)
     {
         (Offsets, Spots, Places) = (Moved(Offsets), Moved(Spots), Moved(Places));
+        Poses = [.. from.Index().Where(role => role.Item >= 0)
+            .SelectMany(role => Poses.Where(p => p.Role == role.Item).Select(p => p with { Role = role.Index }))];
 
         Dictionary<int, Placement> Moved(Dictionary<int, Placement> places) => from.Index().Where(role => places.ContainsKey(role.Item)).ToDictionary(role => role.Index, role => places[role.Item]);
     }
@@ -105,11 +146,12 @@ internal enum LibraryView
 /// </summary>
 internal sealed class LibraryStore(string path)
 {
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, RespectNullableAnnotations = true };
     // Before the id of an animation the user made.
     private const string Own = "own|";
 
     private readonly Dictionary<string, PairAnimation> found = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Action<string>> oldPictures = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<string, ModWords> words = new Dictionary<string, ModWords>();
     private List<PairAnimation>? all;
     private LibraryNotes notes = new();
@@ -130,16 +172,19 @@ internal sealed class LibraryStore(string path)
         {
             if (!File.Exists(path))
                 return;
-            notes = JsonSerializer.Deserialize<LibraryNotes>(File.ReadAllText(path), Options) ?? new LibraryNotes();
+            notes = JsonSerializer.Deserialize<LibraryNotes>(File.ReadAllText(path), Options) ?? throw new JsonException();
+            // Nullable annotations don't protect individual collection elements.
+            if (notes.Categories.Any(category => category == null) || notes.Animations.Values.Any(note => !Usable(note)))
+                throw new JsonException("The library contains an incomplete entry.");
             notes.Animations = new Dictionary<string, AnimationNote>(notes.Animations, StringComparer.OrdinalIgnoreCase);
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             notes = new LibraryNotes();
-            var kept = $"{path}.unreadable-{DateTime.Now:yyyyMMdd-HHmmss}";
+            var kept = $"{path}.unreadable-{DateTime.Now:yyyyMMdd-HHmmss-fffffff}";
             try
             {
-                File.Copy(path, kept, true);
+                File.Copy(path, kept);
                 Problem = $"Your library file couldn't be read. It was kept as {Path.GetFileName(kept)}.";
             }
             catch (Exception copy) when (copy is IOException or UnauthorizedAccessException)
@@ -150,6 +195,12 @@ internal sealed class LibraryStore(string path)
         }
         Changed();
     }
+
+    private static bool Usable(AnimationNote? note) => note != null && note.Categories.All(id => id != null) &&
+        note.Poses.All(pose => pose?.Turns != null && pose.Turns.All(turn => turn?.Name != null)) &&
+        (note.Custom is not { } custom || custom.Dps.All(link => link != null) && custom.Roles.All(role => role != null &&
+            role.Variants.All(key => key != null) && role.ClipRaces.All(code => code != null) &&
+            role.Options.Values.All(picks => picks != null && picks.All(pick => pick != null))));
 
     /// <summary>
     /// Writes the file beside the old one, then swaps them, so a crash never leaves half a file. One that couldn't be read at first (another
@@ -162,14 +213,18 @@ internal sealed class LibraryStore(string path)
             var since = notes;
             Load();
             foreach (var (id, note) in since.Animations)
+            {
+                if (notes.Animations.TryGetValue(id, out var saved) && saved != note)
+                    note.MergeSaved(saved);
                 notes.Animations[id] = note;
+            }
             notes.Categories.AddRange(since.Categories.Where(category => notes.Categories.TrueForAll(other => other.Id != category.Id)));
             Changed();
             if (unread)
                 return;
         }
         // An animation the user made and deleted leaves nothing to put a star or a category on.
-        foreach (var id in notes.Animations.Where(pair => pair.Value.Empty || pair.Value.Custom == null && pair.Key.StartsWith(Own, StringComparison.Ordinal)).Select(pair => pair.Key).ToList())
+        foreach (var id in notes.Animations.Where(pair => pair.Value.Empty || pair.Value.Custom == null && IsOwn(pair.Key)).Select(pair => pair.Key).ToList())
             notes.Animations.Remove(id);
         try
         {
@@ -183,7 +238,13 @@ internal sealed class LibraryStore(string path)
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             (unsaved, Problem) = (true, $"Your library couldn't be saved. It is tried again with the next change: {e.Message}");
+            return;
         }
+        // Until the swap succeeds the old file on disk still needs its pictures, including across retries.
+        foreach (var (name, delete) in oldPictures)
+            if (!notes.Animations.Values.Any(note => string.Equals(Path.GetFileName(note.Picture), name, StringComparison.OrdinalIgnoreCase)))
+                delete(name);
+        oldPictures.Clear();
     }
 
     /// <summary>A mod's folder was renamed: what the user set on its animations goes along, and so do the roles that use it. The caller saves.</summary>
@@ -208,8 +269,19 @@ internal sealed class LibraryStore(string path)
     }
 
     /// <summary>An animation's id after a mod's folder was renamed. No folder has a | in its name.</summary>
-    public static string Moved(string id, string from, string to) =>
-        string.Join('|', id.Split('|').Select(part => string.Equals(part, from, StringComparison.OrdinalIgnoreCase) ? to : part));
+    public static string Moved(string id, string from, string to)
+    {
+        if (IsOwn(id))
+            return id;
+        var parts = id.Split('|');
+        if (string.Equals(parts[0], from, StringComparison.OrdinalIgnoreCase))
+            parts[0] = to;
+        // Only a match across two mods uses folder|key|folder|key. Other suffixes can be option names.
+        if (parts.Length == 4 && AnimPaths.Playable(parts[1]) && AnimPaths.Playable(parts[3]) &&
+            string.Equals(parts[2], from, StringComparison.OrdinalIgnoreCase))
+            parts[2] = to;
+        return string.Join('|', parts);
+    }
 
     /// <summary>Takes a scan's result in place of the last one, with what the search knows of the mods, by folder.</summary>
     public void SetFound(IEnumerable<PairAnimation> animations, IReadOnlyDictionary<string, ModWords>? mods = null)
@@ -266,8 +338,30 @@ internal sealed class LibraryStore(string path)
         Edit(animation.Id, note => note.Custom = animation);
     }
 
-    /// <summary>Whether dropping the user's version leaves one found in the mod.</summary>
-    public bool WasFound(string id) => found.ContainsKey(id);
+    /// <summary>A mod can be named "own", and a missing mod can come back with the next scan.</summary>
+    public static bool IsOwn(string id) => id.StartsWith(Own, StringComparison.OrdinalIgnoreCase) && Guid.TryParseExact(id.AsSpan(Own.Length), "N", out _);
+
+    public void SetPicture(string id, string? name, Action<string> delete)
+    {
+        if (Path.GetFileName(Note(id)?.Picture) is { Length: > 0 } old)
+            oldPictures[old] = delete;
+        Edit(id, note => note.Picture = name);
+        Save();
+    }
+
+    public void Reset(PairAnimation animation, Action<string> delete)
+    {
+        Edit(animation.Id, note => note.Custom = null);
+        if (IsOwn(animation.Id))
+        {
+            SetPicture(animation.Id, null, delete);
+            return;
+        }
+        // The mod's own roles again: with another number of them, nobody knows which was which.
+        if (Find(animation.Id) is { } scanned && scanned.Roles.Count != animation.Roles.Count)
+            Edit(animation.Id, note => note.MoveRoles([]));
+        Save();
+    }
 
     public Category AddCategory(string name)
     {

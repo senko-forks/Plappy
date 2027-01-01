@@ -5,6 +5,8 @@ internal static class RecentFiles
 {
     public const int Most = 8;
 
+    public static bool RemoveMissing(List<string> recent) => recent.RemoveAll(file => !File.Exists(file)) > 0;
+
     /// <summary>The list with a file just picked, by its full path.</summary>
     public static List<string> With(IEnumerable<string> recent, string file)
     {

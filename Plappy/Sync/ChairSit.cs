@@ -14,6 +14,10 @@ internal sealed class ChairSit
 
     public bool Pending => asked != null && !done;
 
+    /// <summary>Only a known next role can take over a real seat. A possible future invitation isn't enough.</summary>
+    public static bool Carry(Posture current, string? nextKey, bool realEmotes) =>
+        realEmotes && current == Posture.Chair && nextKey != null && AnimPaths.PoseOf(nextKey).Posture == Posture.Chair;
+
     /// <summary>Once settled, the game's posture decides whether the ground copy is needed.</summary>
     public bool Settled(Posture current, long now, Func<bool> sit)
     {

@@ -31,11 +31,14 @@ internal sealed class SlappyLink : IDisposable
     private const int Version = 1;
 
     private readonly IPluginLog log;
+    private readonly ICommandManager commands;
+    private readonly ITargetManager targets;
     private readonly ICallGateSubscriber<int> version;
     private readonly ICallGateSubscriber<string> peers;
     private readonly ICallGateSubscriber<string[], int, string, string, string> send;
     private readonly ICallGateSubscriber<int[], object> holdPlace;
     private readonly ICallGateSubscriber<string, int, string, string, long, object> received;
+    private readonly ICallGateSubscriber<bool> enabled;
     private readonly ICallGateSubscriber<bool> dpsOn;
     private readonly ICallGateSubscriber<int, int, bool, bool, string> dpsStart;
     private readonly ICallGateSubscriber<object> dpsStop;
@@ -60,13 +63,16 @@ internal sealed class SlappyLink : IDisposable
     private long next;
     private bool warned;
 
-    public SlappyLink(IDalamudPluginInterface pi, IPluginLog log)
+    public SlappyLink(IDalamudPluginInterface pi, IPluginLog log, ICommandManager commands, ITargetManager targets)
     {
         this.log = log;
+        this.commands = commands;
+        this.targets = targets;
         version = pi.GetIpcSubscriber<int>("GrabbySlappy.Anim.Version");
         peers = pi.GetIpcSubscriber<string>("GrabbySlappy.Anim.Peers");
         send = pi.GetIpcSubscriber<string[], int, string, string, string>("GrabbySlappy.Anim.Send");
         holdPlace = pi.GetIpcSubscriber<int[], object>("GrabbySlappy.Anim.HoldPlace");
+        enabled = pi.GetIpcSubscriber<bool>("GrabbySlappy.IsEnabled");
         dpsOn = pi.GetIpcSubscriber<bool>("GrabbySlappy.Dps.IsOn");
         dpsStart = pi.GetIpcSubscriber<int, int, bool, bool, string>("GrabbySlappy.Dps.Live.Start");
         dpsStop = pi.GetIpcSubscriber<object>("GrabbySlappy.Dps.Live.Stop");
@@ -167,8 +173,7 @@ internal sealed class SlappyLink : IDisposable
         // Asked every tick while something plays: without Slappy each call would throw.
         if (!Loaded)
             return false;
-        Call(() => { holdPlace.InvokeAction(indexes); return true; }, false);
-        return true;
+        return Call(() => { holdPlace.InvokeAction(indexes); return true; }, false);
     }
 
     /// <summary>
@@ -234,6 +239,33 @@ internal sealed class SlappyLink : IDisposable
     /// why not, or null.
     /// </summary>
     public string? EndDps(int partner, int spot, bool receive) => Call(() => end.InvokeFunc(partner, spot, receive), false) ? null : Over;
+
+    /// <summary>The live Start gate takes paired players only. A hand command starts on yourself when there's no target.</summary>
+    public string? StartSelfDps(int spot)
+    {
+        if (!Call(enabled.InvokeFunc, false))
+            return "Slappy & Grabby is disabled.";
+        if (!Call(dpsOn.InvokeFunc, false))
+            return "DPS is off in Slappy & Grabby.";
+        const string refused = "Slappy & Grabby couldn't start Self DPS.";
+        return Call<string?>(() =>
+        {
+            var target = targets.Target;
+            try
+            {
+                if (target != null)
+                    targets.Target = null;
+                return targets.Target == null && commands.ProcessCommand(spot == SlappyPanel.LeftHand ? "/slappy top lhand" : "/slappy top rhand") ? null : refused;
+            }
+            finally
+            {
+                if (target != null)
+                    targets.Target = target;
+            }
+        }, refused);
+    }
+
+    public bool OpenDpsSettings() => Call(() => commands.ProcessCommand("/slappy dps"), false);
 
     private const string Over = "it isn't running any more.";
 
@@ -438,10 +470,10 @@ internal sealed class GlamourerLink(IDalamudPluginInterface pi, IPluginLog log)
     }
 }
 
-/// <summary>Customize+'s profiles, for a spawned partner: read from the list or whoever they are copied from, and put on them as one it never saves.</summary>
+/// <summary>Customize+ tracks copies separately from Penumbra. Only presets and MCDF actors need temporary profiles.</summary>
 internal sealed class SizesLink(IDalamudPluginInterface pi, IPluginLog log)
 {
-    private readonly ICallGateSubscriber<ushort, (int, Guid?)> active = pi.GetIpcSubscriber<ushort, (int, Guid?)>("CustomizePlus.Profile.GetActiveProfileIdOnCharacter");
+    private readonly ICallGateSubscriber<int, int, int> parent = pi.GetIpcSubscriber<int, int, int>("CustomizePlus.GameState.SetCutsceneParentIndex");
     private readonly ICallGateSubscriber<IList<(Guid, string, string, List<(string, ushort, byte, ushort)>, int, bool)>> list =
         pi.GetIpcSubscriber<IList<(Guid, string, string, List<(string, ushort, byte, ushort)>, int, bool)>>("CustomizePlus.Profile.GetList");
     private readonly ICallGateSubscriber<Guid, (int, string?)> read = pi.GetIpcSubscriber<Guid, (int, string?)>("CustomizePlus.Profile.GetByUniqueId");
@@ -452,8 +484,8 @@ internal sealed class SizesLink(IDalamudPluginInterface pi, IPluginLog log)
     public List<(Guid Id, string Name)> Profiles() =>
         Call(() => list.InvokeFunc().Select(profile => (profile.Item1, profile.Item2)).OrderBy(profile => profile.Item2, StringComparer.OrdinalIgnoreCase).ToList(), []);
 
-    /// <summary>The profile on an actor; null for none.</summary>
-    public string? Read(int index) => Call(() => active.InvokeFunc((ushort)index) is (0, { } id) ? Read(id) : null, null);
+    /// <summary>Index zero is the local player even when the source of the copy is their GPose actor.</summary>
+    public bool FollowPlayer(int index) => !parent.HasFunction || Call(() => parent.InvokeFunc(index, 0) == 0, false);
 
     /// <summary>One of the user's profiles; null when it is gone.</summary>
     public string? Read(Guid profile) => Call(() => read.InvokeFunc(profile) is (0, { Length: > 0 } found) ? found : null, null);

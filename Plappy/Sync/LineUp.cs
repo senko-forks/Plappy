@@ -22,7 +22,7 @@ internal enum LineUpStep
 /// </summary>
 internal sealed class LineUp(Vector3 offset = default, float turnedBy = 0)
 {
-    /// <summary>The farthest you are moved: past it, walk there.</summary>
+    /// <summary>The reach around the host, in metres.</summary>
     public const float Reach = 4;
 
     public const float Tolerance = .002f, TurnTolerance = .15f;
@@ -74,6 +74,11 @@ internal sealed class LineUp(Vector3 offset = default, float turnedBy = 0)
     public static (Vector3 At, float Yaw) Spot(Vector3 host, float hostYaw, Placement place) =>
         (host + Vector3.Transform(new Vector3(place.Left, place.Up, place.Forward), Quaternion.CreateFromAxisAngle(Vector3.UnitY, hostYaw)), hostYaw + place.Turn * MathF.PI / 180);
 
+    /// <summary>A longer shift can cross the host if both spots are in reach. The vertical offset still has its own limit.</summary>
+    public static bool CanShift(Vector3 from, Vector3 to, Vector3? anchor) =>
+        Vector3.Distance(from, to) <= Reach || anchor is { } host && Math.Abs(from.Y - to.Y) <= Reach &&
+        Vector3.Distance(from, host) <= Reach + .0001f && Vector3.Distance(to, host) <= Reach + .0001f;
+
     /// <summary>
     /// An offset within what anyone is moved by: the reach up and down, and twice that to the side, since someone who joined may stand as far
     /// from their spot as the spot is from the host. A number that is none counts as 0.
@@ -92,10 +97,13 @@ internal sealed class LineUp(Vector3 offset = default, float turnedBy = 0)
     /// The next step from where you are drawn now. <paramref name="stands"/> and <paramref name="rotation"/> are where the game has you and the way
     /// it has you facing, without the offset.
     /// </summary>
-    public LineUpStep Next(Vector3 stands, Vector3 at, float yaw, float rotation, Vector3 target, float targetYaw, long now)
+    public LineUpStep Next(Vector3 stands, Vector3 at, float yaw, float rotation, Vector3 target, float targetYaw, long now, Vector3? anchor = null)
     {
         var away = target - at;
-        if (!float.IsFinite(away.X + away.Y + away.Z + stands.X + stands.Y + stands.Z + yaw + rotation + targetYaw) || away.Length() > Reach)
+        // The first step can go sideways until we learn how the emote turns the offset.
+        var drawn = at - stands;
+        var calibrating = asked != null && Math.Abs(drawn.Y) <= Reach && new Vector2(drawn.X, drawn.Z).Length() <= 2 * Reach + Tolerance;
+        if (!float.IsFinite(yaw + rotation + targetYaw) || !CanShift(stands, target, anchor) || !calibrating && !CanShift(at, target, anchor))
             return LineUpStep.Failed;
         var turnError = Wrap(targetYaw - yaw) * 180 / MathF.PI;
         if (done && away.Length() < LooseTolerance && Math.Abs(turnError) < LooseTurnTolerance)

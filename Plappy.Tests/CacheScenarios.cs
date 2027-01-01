@@ -1,6 +1,9 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using Plappy.Library;
+using Plappy.Sync;
 using static Plappy.Tests.Support;
 
 namespace Plappy.Tests;
@@ -22,6 +25,9 @@ internal static class CacheScenarios
         cache.Motion("Hug/a.pap", Hash);
         Same(null, cache.Motion("Hug/gone.pap", Hash), "a missing file");
         Same(null, cache.Motion("Hug/b.pap", Hash), "a file written later");
+        using (var large = File.Create(Path.Combine(hug, "large.pap")))
+            large.SetLength(PairPacket.MaxFile + 1);
+        Same(null, cache.Motion("Hug/large.pap", Hash), "an oversized file never reaches the motion reader");
         Same(1, reads, "read once");
         cache.SetPlaces(new Dictionary<string, string> { ["Hug"] = "2P/Bench Hug" });
         var found = Found(cache);
@@ -35,6 +41,29 @@ internal static class CacheScenarios
         Same("2P/Bench Hug", again.Places["HUG"], "its place");
         Check(!again.SetPlaces(new Dictionary<string, string> { ["Hug"] = "2P/Bench Hug" }), "the same places");
         Same(Path.Combine(root, "Hug", "s.sklb"), again.Skeletons()[AnimPaths.Skeleton("c0101")].Single(), "its skeleton");
+
+        var path = Path.Combine(root, "clip.plw");
+        static WireClip Figure(ushort race) => new()
+        {
+            Duration = 1, Race = race, Posed = false, Rigged = true,
+            Frames = [new Vector3[WireClip.Joints.Length]], Marks = [new Vector3[(int)Mark.Count]],
+        };
+        Same(null, WireClip.Cached(path), "sample a missing wireframe");
+        Figure(101).Save(path);
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Same(null, WireClip.Cached(path), "a locked wireframe can be sampled again");
+            try
+            {
+                Figure(201).Save(path);
+                Check(false, "a locked wireframe could not be replaced");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        Check(WireClip.Cached(path) is { Race: 101 }, "the old wireframe survived a failed replacement");
+        Same(1, Directory.GetFiles(root).Length, "no temporary wireframes left behind");
+        Figure(201).Save(path);
+        Check(WireClip.Cached(path) is { Race: 201, Rigged: true }, "a complete replacement after unlocking");
     });
 
     public static void Changes() => InFolder((root, file) =>
@@ -113,10 +142,26 @@ internal static class CacheScenarios
         cache.Save(file);
         Same(1, ScanCache.Load(file, root.ToUpperInvariant()).Mods.Count, "the same folder");
         Same(0, ScanCache.Load(file, root + "2").Mods.Count, "another mod folder");
-        File.WriteAllText(file, File.ReadAllText(file).Replace("\"Version\":1", "\"Version\":0"));
+        var saved = File.ReadAllText(file);
+        Damaged("missing mod record", data => data["Mods"]!["Hug"] = null);
+        Damaged("missing motion record", data => data["Motions"]!["a.pap"] = null);
+        Damaged("missing option", data => data["Mods"]!["Hug"]!["Mod"]!["Default"] = null);
+        Damaged("missing group", data => data["Mods"]!["Hug"]!["Mod"]!["Groups"]!.AsArray().Add((JsonNode?)null));
+        Damaged("missing skeleton list", data => data["Mods"]!["Hug"]!["Skeletons"] = new JsonObject { ["x"] = null });
+        Damaged("missing folder", data => data["Places"]!["Hug"] = null);
+        File.WriteAllText(file, saved.Replace("\"Version\":1", "\"Version\":0"));
         Same(0, ScanCache.Load(file, root).Mods.Count, "another version");
         File.WriteAllText(file, "not json");
         Same(0, ScanCache.Load(file, root).Mods.Count, "a damaged file");
+
+        void Damaged(string reason, Action<JsonNode> damage)
+        {
+            var data = JsonNode.Parse(saved)!;
+            damage(data);
+            File.WriteAllText(file, data.ToJsonString());
+            var rebuilt = ScanCache.Load(file, root);
+            Check(rebuilt.Mods.Count == 0 && rebuilt.Refresh(Skipped) && rebuilt.Animated().ContainsKey("Hug"), $"rebuild with {reason}");
+        }
     });
 
     private static string Found(ScanCache cache) => string.Join(';', cache.Animated().Values.SelectMany(mod => RoleGuess.Find(mod))

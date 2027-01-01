@@ -259,9 +259,17 @@ internal sealed class PlayingView
 
     private static void DrawMove(PlayingState state, ref PlayingActions did)
     {
+        if (Chip.Draw("##live-pose", "LivePose", state.LivePose))
+            did.LivePose = true;
+        Ui.Tooltip("Pose your own hands and feet with Simple Heels.");
+        ImGui.SameLine();
+        var canLock = state.MovementLockProblem == null;
+        did.LockMovement = Chip.Draw("##lock-movement", "Lock movement", canLock && state.LockMovement, canLock, icon: FontAwesomeIcon.Lock);
+        Ui.Tooltip(state.MovementLockProblem ?? "Block your character's movement during playback. You can still reposition with Plappy's Move controls.");
         if (state.MoveProblem is { } problem)
         {
             Ui.HintWrapped(problem);
+            did.KeepPositions = DrawKeepPositions(state);
             return;
         }
         var scale = Theme.Current.Metrics.Scale;
@@ -291,6 +299,7 @@ internal sealed class PlayingView
         if (state.PickProblems.ElementAtOrDefault(state.Who) is { } unavailable)
         {
             Ui.HintWrapped(unavailable);
+            did.KeepPositions = DrawKeepPositions(state);
             return;
         }
 
@@ -298,22 +307,32 @@ internal sealed class PlayingView
         var at = ImGui.GetCursorScreenPos();
         DrawPad(pad, icon, state.Facing, ref did);
 
-        // What becomes of the place, and the handles: together as high as the pad.
-        var (count, between) = (PlaceButtons.Icons(state.Places) + 1, 3 * scale);
-        var button = new Vector2(icon, MathF.Floor((pad - between * (count - 1)) / count));
+        // The narrow column can extend below the pad at larger font sizes.
+        var personal = state.PickProblems.Length == 0 || state.Who == 0;
+        var (count, between) = (personal ? PlaceButtons.Icons(state.Places) + 2 : 2, 3 * scale);
+        var height = Math.Max(pad, count * ImGui.GetTextLineHeight() + between * (count - 1));
+        var button = new Vector2(icon, Math.Min(icon, MathF.Floor((height - between * (count - 1)) / count)));
         ImGui.SetCursorScreenPos(new Vector2(right - icon, at.Y));
         // A partner's saved places belong to them. Only offer personal actions with Self picked.
-        if (state.PickProblems.Length == 0 || state.Who == 0)
+        if (personal)
             did.Place = PlaceButtons.DrawIcons(state.Places, button, between);
-        else
-            button.Y = icon;
-        ImGui.SetCursorScreenPos(new Vector2(right - icon, at.Y + pad - button.Y));
+        ImGui.SetCursorScreenPos(new Vector2(right - icon, at.Y + height - 2 * button.Y - between));
         if (Chip.Draw("##handles", string.Empty, state.Handles, size: button, icon: FontAwesomeIcon.Cube))
             did.Handles = true;
         Ui.Tooltip("Handles in the world: arrows and a ring on whoever is picked here, to drag with the mouse.");
+        ImGui.SetCursorScreenPos(new Vector2(right - icon, at.Y + height - button.Y));
+        did.KeepPositions = DrawKeepPositions(state, button);
         ImGui.SetCursorScreenPos(at);
-        ImGui.Dummy(new Vector2(1, pad));
+        ImGui.Dummy(new Vector2(1, height));
         DrawSensitivity(state.Sensitivity, ref did);
+    }
+
+    private static bool DrawKeepPositions(PlayingState state, Vector2 size = default)
+    {
+        var label = size == default ? "Keep positions" : string.Empty;
+        var clicked = Chip.Draw("##keepPositions", label, state.KeepPositions, state.Elapsed != null, size, icon: FontAwesomeIcon.Forward);
+        Ui.Tooltip("Keep everyone's current position and facing when switching animations. Stays on until you turn it off.");
+        return clicked;
     }
 
     public static void DrawPad(float pad, float icon, float facing, ref PlayingActions did)

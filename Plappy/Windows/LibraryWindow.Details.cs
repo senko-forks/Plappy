@@ -167,6 +167,16 @@ internal sealed partial class LibraryWindow
             picks = seats.Carry(before, picks);
     }
 
+    // Keep the live partner picks together when switching back from the local cast.
+    private void TakeMyRole(int role)
+    {
+        if (role == myRole)
+            return;
+        partners[myRole] = partners[role];
+        partners[role] = null;
+        myRole = role;
+    }
+
     /// <summary>Out of GPose: who takes a role, you or someone connected in Slappy &amp; Grabby.</summary>
     private void DrawPartner(int index)
     {
@@ -174,12 +184,7 @@ internal sealed partial class LibraryWindow
         if (ImGui.BeginCombo("##who", index == myRole ? "You" : partner?.Name ?? "Pick a partner"))
         {
             if (ImGui.Selectable("You", index == myRole))
-            {
-                // Whoever had this role takes the one you leave.
-                partners[myRole] = partners[index];
-                partners[index] = null;
-                myRole = index;
-            }
+                TakeMyRole(index);
             // Slappy can be connected to everyone in a full room: whoever can take part comes first, then whoever is nearest to it.
             foreach (var peer in slappy.Peers.OrderBy(peer => CanPlay(peer) ? 0 : peer.Ready ? 1 : peer.Index >= 0 ? 2 : 3).ThenBy(peer => peer.Name, StringComparer.OrdinalIgnoreCase))
             {
@@ -278,17 +283,14 @@ internal sealed partial class LibraryWindow
             return;
         ImGui.Spacing();
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("Your position is saved");
+        ImGui.TextUnformatted(kept.Poses.Any(p => p.Role == myRole && p.Placement != PosePlacement.Cast)
+            ? "Position and pose saved" : "Your position is saved");
         Ui.Tooltip(kept.Offsets.ContainsKey(myRole)
             ? kept.Spots.ContainsKey(myRole) ? "For when you start it, and for when you join someone." : "For when you play it alone or start it."
             : "For when you join someone who starts it.");
         ImGui.SameLine();
         if (Ui.GhostIconButton("forget-position", FontAwesomeIcon.Trash, "Forget it"))
-            Save(() => library.Edit(animation.Id, note =>
-            {
-                note.Offsets.Remove(myRole);
-                note.Spots.Remove(myRole);
-            }));
+            Save(() => library.Edit(animation.Id, note => note.ForgetPersonalPlaces(myRole)));
     }
 
     private void DrawPlayButtons(PairAnimation animation, PlayRequest request, DpsPlan? plan)
@@ -310,18 +312,19 @@ internal sealed partial class LibraryWindow
         else
         {
             var chosen = animation.Roles.Select((_, i) => i == myRole ? null : slappy.Peers.FirstOrDefault(peer => peer.Uid == partners[i])).ToList();
-            var ready = complete && animation.Roles.Count > 1 && chosen.Where((_, i) => i != myRole).All(CanPlay);
+            var together = animation.Roles.Count > 1 && chosen.Where((_, i) => i != myRole).All(CanQueue);
+            var twice = together && chosen.OfType<Peer>().DistinctBy(peer => peer.Uid).Count() < chosen.Count - 1;
+            var ready = complete && together && !twice && chosen.Where((_, i) => i != myRole).All(CanPlay);
             if (BigButton.Draw("##shared", animation.Roles.Count > 2 ? "Play with partners" : "Play with partner", FontAwesomeIcon.UserFriends, ready && !busy && known, -1))
                 Began(starter.Play(request));
             if (!ready)
                 Ui.Tooltip(!slappy.Ready ? $"Playing with others needs Slappy & Grabby {SlappyLink.Needs} or newer."
                     : animation.Roles.Count < 2 ? "Only one side was found. Add the partner's with Edit roles."
+                    : twice ? "Everyone can take one role only."
                     : "Pick a partner for every role: someone connected in Slappy & Grabby who is near you and has Plappy.");
             if (Chip.Draw("Play only on me", "Play only on me", false, complete && !busy, new Vector2(ImGui.GetContentRegionAvail().X, 0), icon: FontAwesomeIcon.User))
                 Began(starter.Play(Alone(animation)));
             // Someone who is only too far away can have come back by then.
-            var together = animation.Roles.Count > 1 && chosen.Where((_, i) => i != myRole).All(CanQueue);
-            var twice = together && chosen.OfType<Peer>().DistinctBy(peer => peer.Uid).Count() < chosen.Count - 1;
             DrawQueueRow(animation, together ? request : Alone(animation), complete && !twice, twice ? "Everyone can take one role only." : together ? "Adds it for you and your partner, after what is queued."
                 : "Adds it to play only on you, after what is queued. With a partner picked for every role it is added for all of you.");
         }
@@ -440,19 +443,10 @@ internal sealed partial class LibraryWindow
         if (library.Note(animation.Id)?.Custom == null)
             return;
         ImGui.SameLine();
-        var found = library.WasFound(animation.Id);
-        var undo = found ? "Reset" : "Delete";
+        var undo = LibraryStore.IsOwn(animation.Id) ? "Delete" : "Reset";
         if (!Chip.Draw(undo, undo, true, from: Paint.Rose, to: Paint.DeepRose))
             return;
-        if (!found && library.Note(animation.Id)?.Picture is { } picture)
-            pictures.Delete(picture);
-        Save(() =>
-        {
-            library.Edit(animation.Id, note => note.Custom = null);
-            // The mod's own roles again: with another number of them, nobody knows which was which.
-            if (library.Find(animation.Id)?.Roles.Count != animation.Roles.Count)
-                library.Edit(animation.Id, note => note.MoveRoles([]));
-        });
+        library.Reset(animation, pictures.Delete);
         wires.Forget(animation.Id);
         Pick(library.Find(animation.Id));
     }
@@ -518,8 +512,9 @@ internal sealed partial class LibraryWindow
             Ui.SearchBox("##mod-search", ref modSearch, "Search mods");
             foreach (var each in library.All.SelectMany(each => each.Roles).Select(part => part.Mod).Distinct().Select(mods.Mod).OfType<ModData>()
                          .Where(each => each.Name.Contains(modSearch, StringComparison.CurrentCultureIgnoreCase)).OrderBy(each => each.Name, StringComparer.CurrentCultureIgnoreCase).Take(60))
-                if (ImGui.Selectable($"{each.Name}##{each.Folder}", each.Folder == role.Mod))
+                if (ImGui.Selectable($"{each.Name}##{each.Folder}", each.Folder == role.Mod) && each.Folder != role.Mod)
                 {
+                    mod = each;
                     (role.Mod, role.Key) = (each.Folder, string.Empty);
                     (role.Variants, role.KeyByHand, role.Female, role.ClipRaces) = ([], false, null, []);
                     role.Options.Clear();

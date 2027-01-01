@@ -19,6 +19,7 @@ internal sealed class SlappyPanel(Director director, SlappyLink slappy, Func<lon
 {
     /// <summary>The highest DPS speed Slappy takes.</summary>
     public const float Fastest = 4;
+    public const int LeftHand = 3, RightHand = 4;
 
     // Asking makes lists over there and here.
     private const long Every = 250;
@@ -70,25 +71,31 @@ internal sealed class SlappyPanel(Director director, SlappyLink slappy, Func<lon
             Read();
     }
 
-    /// <summary>Starts a DPS between two people of the animation, or ends it when it runs. Why not, or null.</summary>
+    /// <summary>Starts a DPS for the selected people or on oneself, or ends it when it runs. Why not, or null.</summary>
     public string? Toggle(int giver, int receiver, int spot)
     {
         Read();
         if ((!Available ? "Slappy & Grabby is missing or too old." : !DpsOn ? "DPS is off in Slappy & Grabby." : Problem) is { } problem)
             return problem;
-        if (giver == receiver || Find(giver) is not { } gives || Find(receiver) is not { } receives)
-            return "Pick two people of this animation.";
+        var self = giver == receiver;
+        if (Find(giver) is not { } gives || Find(receiver) is not { } receives)
+            return self ? "Pick someone in this animation." : "Pick two people of this animation.";
+        if (self && spot is not (LeftHand or RightHand))
+            return "Self DPS uses the left or right hand.";
         if (!Posed && !gives.You && !receives.You)
-            return "Outside GPose, one of the two has to be you.";
+            return self ? "Self DPS is only available for your own character here." : "Outside GPose, one of the two has to be you.";
         director.LeaveDps(giver, receiver, spot);
         var runs = Running.Any(dps => (dps.Giver, dps.Receiver, dps.Spot) == (giver, receiver, spot));
         var partner = gives.You ? receiver : giver;
-        var why = Posed ? runs ? slappy.UnposeDps(giver, receiver, spot) : slappy.PoseByHand(giver, receiver, spot)
+        var why = self && !director.InGPose && gives.You ? runs ? slappy.EndDps(giver, spot, false) : slappy.StartSelfDps(spot)
+            : Posed ? runs ? slappy.UnposeDps(giver, receiver, spot) : slappy.PoseByHand(giver, receiver, spot)
             : runs ? slappy.EndDps(partner, spot, receives.You) : slappy.StartDps(partner, spot, receives.You, false);
         // One that begins may have ended another.
         Read();
         return why is { Length: > 0 } ? char.ToUpperInvariant(why[0]) + why[1..] : null;
     }
+
+    public bool OpenDpsSettings() => slappy.OpenDpsSettings();
 
     /// <summary>Sets Slappy's DPS speed, which everyone in one with you gets too.</summary>
     public void SetSpeed(float speed)
@@ -145,7 +152,7 @@ internal sealed class SlappyPanel(Director director, SlappyLink slappy, Func<lon
             : !director.Active ? "Play an animation first."
             : !director.Started ? "The animation hasn't started yet."
             : director.Aside ? "Leave GPose first. The animation goes on outside it."
-            : People.Count < 2 ? "Nobody else is in this animation."
+            : People.Count == 0 ? "Nobody is in this animation yet."
             : null;
         if (!Available)
         {
@@ -153,8 +160,14 @@ internal sealed class SlappyPanel(Director director, SlappyLink slappy, Func<lon
             return;
         }
         // Slappy's own word for whose it is means who began it; here it is who takes part. It can't end just one that someone else began.
-        Running = Posed ? [.. slappy.PosedPairs().Where(dps => Both(dps.Giver, dps.Receiver)).Select(dps => new PanelDps(dps.Giver, dps.Receiver, dps.Spot, true))]
+        List<PanelDps> running = Posed ? [.. slappy.PosedPairs().Where(dps => Both(dps.Giver, dps.Receiver)).Select(dps => new PanelDps(dps.Giver, dps.Receiver, dps.Spot, true))]
             : [.. slappy.LivePairs().Where(dps => Both(dps.Giver, dps.Receiver)).Select(dps => Live(Find(dps.Giver)!.Value, Find(dps.Receiver)!.Value, dps.Spot, dps.Mine))];
+        // The player's own hands still run live when everyone else is a guest actor.
+        if (Posed && director.OnlyHere)
+            foreach (var (giver, receiver, spot, _) in slappy.LivePairs())
+                if (giver == receiver && Find(giver) is { You: true })
+                    running.Add(new PanelDps(giver, receiver, spot, true));
+        Running = running;
         yoursRuns = Running.Any(dps => dps.Mine);
         Speed = slappy.DpsSpeed();
         // Asked also when nothing can be pressed: Slappy only works it out for someone who keeps asking.
@@ -164,7 +177,7 @@ internal sealed class SlappyPanel(Director director, SlappyLink slappy, Func<lon
 
         static PanelDps Live(PanelPerson giver, PanelPerson receiver, int spot, bool begun) => new(giver.Index, receiver.Index, spot, giver.You || receiver.You)
         {
-            Note = begun ? null : $"{(giver.You ? receiver : giver).Name} started this one. Ending it ends every DPS they started with you, and they can't start another for a few seconds.",
+            Note = begun || giver.Index == receiver.Index ? null : $"{(giver.You ? receiver : giver).Name} started this one. Ending it ends every DPS they started with you, and they can't start another for a few seconds.",
         };
     }
 

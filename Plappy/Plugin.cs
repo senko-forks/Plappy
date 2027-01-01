@@ -38,6 +38,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ModLibrary mods;
     private readonly SlappyLink slappy;
     private readonly TimelineSpeed timelines;
+    private readonly MoveKeys moveKeys;
     private readonly ActorPlayer player;
     private readonly Cast cast;
     private readonly Director director;
@@ -48,12 +49,15 @@ public sealed class Plugin : IDalamudPlugin
     private readonly LibraryWindow library;
     private readonly SettingsWindow settings;
     private readonly PositionWindow position;
+    private readonly HeelsPoseEditor poseEditor;
+    private readonly LivePoseContact handContact;
+    private readonly SharedHandContact sharedHands;
     private readonly PlayingControl playing;
     private readonly BridgeTools? bridge;
 
     public Plugin(IDalamudPluginInterface pi, ICommandManager commands, IFramework framework, IClientState client, IObjectTable objects, IDataManager data, IGameInteropProvider interop,
-        IGamepadState gamepad, ITextureProvider textures, ITextureReadbackProvider readback, IGameGui gui,
-        ICondition conditions, INotificationManager notifications, IPluginLog log)
+        IGamepadState gamepad, ITextureProvider textures, ITextureReadbackProvider readback, IGameGui gui, ITargetManager targets,
+        ICondition conditions, INotificationManager notifications, ISigScanner scanner, IPluginLog log)
     {
         (this.pi, this.commands, this.framework, this.notifications, this.log) = (pi, commands, framework, notifications, log);
         ConfigRoot = pi.ConfigFile.DirectoryName!;
@@ -69,15 +73,17 @@ public sealed class Plugin : IDalamudPlugin
         penumbra = new PenumbraLink(pi, log);
         SilentSound.Root = () => penumbra.Root;
         mods = new ModLibrary(Path.Combine(folder, "scan-cache.json"), config, penumbra, framework, log);
-        slappy = new SlappyLink(pi, log);
+        slappy = new SlappyLink(pi, log, commands, targets);
         var heels = new HeelsLink(pi, commands);
         var glamourer = new GlamourerLink(pi, log);
         timelines = new TimelineSpeed(interop, log);
-        player = new ActorPlayer(objects, slappy, timelines, log);
+        moveKeys = new MoveKeys(gamepad, scanner, interop, log);
+        player = new ActorPlayer(objects, slappy, timelines, scanner, log);
         var presets = new PresetBook(Path.Combine(folder, "partner-presets.json"), Path.Combine(folder, "..", "InstantEdit", "partner-presets.json"));
         var sizes = new SizesLink(pi, log);
         cast = new Cast(config, presets, new PartnerSpawner(client, conditions, interop, log), penumbra, mods, glamourer, sizes, player, objects, client, log);
-        director = new Director(config, store, book, penumbra, mods, slappy, heels, cast, player, new GroundSit(book, penumbra, data, log), new MoveKeys(gamepad), objects, client, conditions, log);
+        poseEditor = new HeelsPoseEditor(pi, objects, log);
+        director = new Director(config, store, book, penumbra, mods, slappy, heels, cast, player, new GroundSit(book, penumbra, data, log), moveKeys, poseEditor, objects, client, conditions, log);
         wires = new WireMaker(Path.Combine(folder, "wireframes"), director, penumbra, mods, data, player, log);
         pictures = new Pictures(Path.Combine(folder, "pictures"), textures);
         job = new PictureJob(config, director, wires, player, pictures, store, gui, textures, readback, client, log);
@@ -88,7 +94,11 @@ public sealed class Plugin : IDalamudPlugin
         Hearts.Load(textures);
         settings = new SettingsWindow(config, Save, mods.Changed, () => mods.Folders, glamourer, slappy, heels,
             new PresetEditor(presets, cast, penumbra, glamourer, sizes, () => objects.LocalPlayer?.Name.TextValue));
-        position = new PositionWindow(director);
+        var skeleton = new LivePoseSkeleton(objects);
+        var capture = new Ape.Game.CharacterCapture(pi, data, log);
+        handContact = new LivePoseContact(capture, skeleton, poseEditor, objects, targets, client, director, cast, log);
+        sharedHands = new SharedHandContact(capture, director, handContact, skeleton, poseEditor, log);
+        position = new PositionWindow(director, new LivePosePanel(poseEditor, skeleton, handContact, director, () => client.IsGPosing));
         var changelog = new ChangelogWindow();
         var control = new QueueControl(queue, playlists, store, director);
         var panel = new SlappyPanel(director, slappy);
@@ -132,10 +142,11 @@ public sealed class Plugin : IDalamudPlugin
             {
                 case "stop": director.Stop(); break;
                 case "settings": settings.Toggle(); break;
-                case "move": position.Toggle(); break;
+                case "move": position.ToggleMode(false); break;
+                case "pose": position.ToggleMode(true); break;
                 default: playing.Toggle(); break;
             }
-        }) { HelpMessage = "Open the partner animation library. \"/plappy stop\" ends what plays, \"/plappy move\" moves your character." });
+        }) { HelpMessage = "Open the partner animation library. /plappy stop ends playback, /plappy move opens placement, and /plappy pose opens LivePose." });
         mods.Start();
         if (!pi.IsDev)
             return;
@@ -154,29 +165,34 @@ public sealed class Plugin : IDalamudPlugin
 
     private void Tick(IFramework _)
     {
-        director.LookAgain();
         try
         {
+            director.LookAgain();
             mods.Tick();
             director.ObserveMoveLoop();
             director.Tick();
+            poseEditor.Tick();
+            handContact.Tick();
+            sharedHands.Tick();
             queue.Tick();
             wires.Tick();
             job.Tick();
+            // The game's own update comes next, then the windows.
+            director.LookAgain();
         }
         catch (Exception e)
         {
+            moveKeys.SetLock(false);
             log.Error(e, "Plappy's tick failed.");
         }
-        // The game's own update comes next, then the windows.
-        director.LookAgain();
     }
 
     public void Dispose()
     {
+        framework.Update -= Tick;
+        moveKeys.Dispose();
         bridge?.Dispose();
         commands.RemoveHandler(Command);
-        framework.Update -= Tick;
         slappy.Received -= director.Receive;
         director.Notice -= Tell;
         queue.Notice -= Tell;
@@ -184,6 +200,9 @@ public sealed class Plugin : IDalamudPlugin
         pi.UiBuilder.OpenMainUi -= playing.Toggle;
         pi.UiBuilder.OpenConfigUi -= settings.Toggle;
         host.Draw -= windows.Draw;
+        sharedHands.Stop();
+        handContact.Stop();
+        poseEditor.Reset();
         windows.RemoveAllWindows();
         Hearts.Dispose();
         job.Dispose();

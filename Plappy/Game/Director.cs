@@ -14,7 +14,7 @@ namespace Plappy.Game;
 /// first who moves. Framework thread only.
 /// </summary>
 internal sealed unsafe partial class Director(Configuration config, LibraryStore library, EmoteBook book, PenumbraLink penumbra, ModLibrary mods, SlappyLink slappy, HeelsLink heels, Cast cast,
-    ActorPlayer player, GroundSit ground, MoveKeys keys, IObjectTable objects, IClientState client, ICondition conditions, IPluginLog log)
+    ActorPlayer player, GroundSit ground, MoveKeys keys, HeelsPoseEditor poseEditor, IObjectTable objects, IClientState client, ICondition conditions, IPluginLog log)
 {
     private enum Kind
     {
@@ -51,7 +51,8 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
     private Kind kind;
     private PairSession? session;
     private OwnEmote? own;
-    private bool ownFailed;
+    private string? inheritedChair;
+    private bool ownFailed, realEmotesInRun;
     private Vector3 began;
     private bool startedOn;
     // When everyone of a casting was there, but for a redraw.
@@ -90,7 +91,6 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
     private long nextCarrier;
     private long nextHeight;
     private readonly Dictionary<string, Task<(string, IReadOnlyDictionary<string, string>)?>> finding = [];
-    private readonly HashSet<string> carriersOn = [];
     // By the places in the stage's people; each leaves the list as it starts.
     private readonly List<DpsLink> dps = [];
     private bool dpsGuessed;
@@ -130,6 +130,12 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         Kind.World => stage != null ? stage.You != null : casting?.Picks.Any(pick => pick is CastPick.You) == true,
         _ => true,
     };
+
+    public string? MovementLockProblem => !keys.CanLock ? "Movement lock is unavailable in this game version."
+        : !Active || !YouPlay || client.IsGPosing ? "Movement lock is available when your character takes part outside GPose." : null;
+
+    private void RefreshMovementLock() =>
+        keys.SetLock(config.LockMovement && MovementLockProblem == null && !picturePlayback && player.At(0) != null && Blocked() == null);
 
     /// <summary>What it is waiting for, or how the last one ended.</summary>
     public string Status { get; private set; } = string.Empty;
@@ -289,6 +295,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         }
         if (PlayCast(animation, picks, plan) is { } why)
             return why;
+        picturePlayback = true;
         pictured.AddRange(casting!.Added);
         return null;
     }
@@ -330,8 +337,8 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             return new Refusal("Someone you picked has left the scene.", Cause.Flaw);
         if (world && picks.OfType<CastPick.Actor>().Any(pick => cast.Of(pick.Index) == null))
             return new Refusal("Outside GPose, only you and partners Plappy added can take part.", Cause.Flaw);
-        if (picks.OfType<CastPick.Actor>().Any(pick => !MayPlay(pick.Index)))
-            return new Refusal("Of the people around you, only your party and friends can take part.", Cause.Flaw);
+        if (Ineligible(picks) is { } ineligible)
+            return ineligible;
         var you = YourIndex();
         if (picks.Any(pick => pick is CastPick.You) && ActorPlayer.Body(player.At(you)) == null)
             return NoBody(you);
@@ -342,7 +349,10 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         leaving.AddRange((casting?.Added ?? []).Where(OnTheWay).Except(leaving));
         if (cast.Refuses([.. Seats(picks, you, leaving).Select(seat => seat.Spawn).OfType<CastSource>()], leaving, you) is { } refusal)
             return refusal;
-        Finish(string.Empty, owe: true, follows: true);
+        // The exact timeline isn't known until the cast is drawn. A mixed set of variants cannot promise a chair.
+        var nextRole = world ? animation.Roles.Where((_, i) => picks[i] is CastPick.You).FirstOrDefault() : null;
+        var nextKey = nextRole != null && nextRole.Keys().All(key => AnimPaths.PoseOf(key).Posture == Posture.Chair) ? nextRole.Key : null;
+        Finish(string.Empty, owe: true, follows: true, nextKey: nextKey);
         foreach (var partner in leaving)
         {
             // Whoever comes next may get their place, and their address with it.
@@ -363,6 +373,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             if (partners[i] is not { } partner)
             {
                 added.ForEach(cast.Remove);
+                EndLocalLoop(null, null);
                 return new Refusal(why!, ActorPlayer.Skeleton(player.At(you)) == null ? Cause.Passing : Cause.User);
             }
             added.Add(partner);
@@ -386,7 +397,10 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             !picks.OfType<CastPick.Actor>().Any(pick => pick.Index == actor.Index)).Select(actor => (actor.Id, actor.Source))]);
 
     /// <summary>Whether someone picked from the scene is still there.</summary>
-    public bool Holds(CastPick.Actor pick) => pick.Address != 0 && (nint)player.At(pick.Index) == pick.Address;
+    public bool Holds(CastPick.Actor pick) => pick.Index >= 0 && pick.Matches((nint)player.At(pick.Index), cast.Of(pick.Index)?.Id);
+
+    private Refusal? Ineligible(IReadOnlyList<CastPick> picks) => picks.OfType<CastPick.Actor>().Any(pick => !MayPlay(pick.Index))
+        ? new Refusal("Of the people around you, only your party and friends can take part.", Cause.Flaw) : null;
 
     /// <summary>
     /// Whether someone in the scene may be animated: not another player who is neither in your party nor a friend, nor a copy of one that another
@@ -490,6 +504,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
 
         var making = new Stage(book, penumbra, redraws, cast, player, objects, log);
         var packets = new List<PacketRole>();
+        var kept = how == Kind.Shared ? CapturePositions() ?? StoredPositions : null;
         for (var i = 0; i < order.Count; i++)
         {
             var part = animation.Roles[order[i]];
@@ -512,21 +527,28 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             making.Add(person);
             if (how != Kind.Shared)
                 continue;
-            if (peer != null && making.Anchor(making.People[0], 0, out var yaw) is { } at && Stage.Place(player.At(peer.Index), out _) is { } there &&
-                Vector3.Distance(there, LineUp.Spot(at, yaw, person.Place).At) > LineUp.Reach)
-                return new Refusal($"{peer.Name} is too far away. Stand closer together first.", Cause.Passing);
-            if (ModLibrary.Hash(files.Main) is not { } hash)
+            if (peer != null && making.Anchor(making.People[0], 0, out var yaw) is { } at && Stage.Place(player.At(peer.Index), out _) is { } there)
+            {
+                var placedFrom = at;
+                if (kept != null && making.Anchor(making.People[0], ShoeHeight(), out _) is { } raised &&
+                    CarryInvitePlace(kept, peer.Uid, new Standing(raised, yaw), there) is { } carryPlace)
+                    (person.Place, placedFrom) = (carryPlace, raised);
+                if (!LineUp.CanShift(there, LineUp.Spot(placedFrom, yaw, person.Place).At, placedFrom))
+                    return new Refusal($"{peer.Name} is too far away. Stand closer together first.", Cause.Passing);
+            }
+            if (FileStamp.Of(files.Main) is not { Length: > 0 and <= PairPacket.MaxFile } stamp || ModLibrary.Hash(files.Main) is not { } hash)
                 return Lacks("An animation file couldn't be read.");
-            packets.Add(new PacketRole(person.Uid, part.Name, files.Key, hash, new FileInfo(files.Main).Length, string.Empty, person.Place, person.Lead));
+            packets.Add(new PacketRole(person.Uid, part.Name, files.Key, hash, stamp.Length, string.Empty, person.Place, person.Lead));
         }
 
         // Shared, the files only go on once everyone has said yes, which may take long, or never come.
-        Finish(string.Empty, owe: how == Kind.Solo, follows: true);
+        Finish(string.Empty, owe: how == Kind.Solo, follows: true, nextKey: how == Kind.GPose ? null : making.You?.Key);
         stage = making;
         redraws.Pay([you]);
         Start(how, animation.Name);
         PlayingId = animation.Id;
         Enter(animation, role);
+        KeepOwnPosition();
         Set(making, plan, order, races);
         if (how != Kind.Shared)
             return null;
@@ -616,6 +638,9 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
     /// <summary>Begins with a cast, with everyone there; why not, or null.</summary>
     private Refusal? Begin(Casting on, int[] indexes)
     {
+        // Party membership may have changed while waiting for a partner to load.
+        if (Ineligible(on.Picks) is { } ineligible)
+            return ineligible;
         if (indexes.Distinct().Count() < indexes.Length)
             return new Refusal("Everyone can take one role only.", Cause.User);
         // The others are placed from the anchor.
@@ -654,6 +679,8 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         // Only now: until then there is still this to end when it can't begin.
         (stage, casting) = (making, null);
         group = (on.Animation, order, spots[anchor]);
+        if (YouPlay)
+            KeepOwnPosition();
         Say("Getting ready…");
         Set(making, on.Plan, order, races);
         return null;
@@ -686,7 +713,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
     /// </summary>
     private static bool ForAdults(string pap)
     {
-        try { return Race.Of(Havok.PapRace(File.ReadAllBytes(pap))) != null; }
+        try { return Race.Of(Havok.PapRace(AnimationFile.Read(pap))) != null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
     }
 
@@ -703,13 +730,18 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
 
     private void Start(Kind how, string title)
     {
+        EndPose();
         Run++;
         switching = null;
         carry.Begin(Now);
         kind = how;
+        positionScene = (client.TerritoryType, client.IsGPosing);
+        picturePlayback = keptJoinPosition = false;
+        joinMoves = null;
         Title = title;
         PlayingId = null;
         ForgetEntry();
+        realEmotesInRun = false;
         BeginOwn();
         (length, repeats, round) = (0, false, 0);
         startedOn = false;
@@ -722,10 +754,15 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         if (Joined)
             TakeOffset();
         began = player.At(0) is var character && character != null ? character->GameObject.Position : default;
+        RefreshMovementLock();
         Say("Getting ready…");
     }
 
-    private void BeginOwn() => (own, ownFailed) = (new OwnEmote(book), !config.RealEmotes || !YouPlay);
+    private void BeginOwn()
+    {
+        (own, ownFailed) = (new OwnEmote(book), !config.RealEmotes || !YouPlay);
+        realEmotesInRun |= !ownFailed;
+    }
 
     /// <summary>Why your character can't take part now, or null. Not for GPose, where only copies play.</summary>
     private string? Blocked() => client.IsPvPExcludingDen ? "Animations don't play in PvP."
@@ -750,7 +787,10 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
 
     public void Tick()
     {
+        RefreshMovementLock();
         var now = Now;
+        if (previousPositions is { } kept && (!kept.InScene(client.TerritoryType, client.IsGPosing) || PositionSceneChanging))
+            ClearKeptPositions();
         player.LookAtTimelines(stage == null, now);
         slappy.Tick(now);
         if (slappy.Peers.Any(peer => peer.Ready))
@@ -815,7 +855,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             Finish("Stopped: you opened GPose, and partners stay outside it.", true);
             return;
         }
-        if (Casts && on.People.FirstOrDefault(person => (nint)player.At(person.Index) != person.Address) is { } gone)
+        if (Casts && on.People.FirstOrDefault(person => !StillPresent(person)) is { } gone)
         {
             // Removed by the user, it just ends.
             if (gone.Cast is { Removed: true })
@@ -849,7 +889,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             Finish(busy, true, "Your partner is busy.");
             return;
         }
-        if (YouPlay && own!.Chair.Pending && own.Chair.Snapped(OwnEmote.Current(player.At(0)), keys.Pressed))
+        if (YouPlay && own!.SeatPending(now) && own.Snapped(OwnEmote.Current(player.At(0)), keys.Pressed, now))
             began = player.At(0)->GameObject.Position;
         if (YouPlay && (Moved || player.Holds(0) && keys.Pressed))
         {
@@ -945,9 +985,13 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             player.Tick();
             return;
         }
-        if (!startedOn)
+        var beginning = !startedOn;
+        if (beginning)
         {
+            if (!ownFailed)
+                inheritedChair = null;
             startedOn = true;
+            poseEditor.Reset(SavedTurns());
             Say(string.Empty);
         }
         // It goes on without them here. Not before the start, whose own messages would go over it.
@@ -978,14 +1022,12 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             on.NextRound(now);
             player.StartOver();
         }
-        var key = OwnKey(you);
-        // Give the retry the same time as the first request before Stage.Play forces the timeline.
-        if (!ownFailed && you.Detour == null && AnimPaths.PoseOf(key).Posture == Posture.Emote &&
-            !player.Holds(you.Index) && own!.Ask(key, Wanted(you), now))
-            you.OffSince = now;
-        on.Play(elapsed, pace.Rate, now, kind == Kind.GPose);
+        on.Play(elapsed, pace.Rate, now, kind == Kind.GPose, ownFailed ? null : own);
         WatchLoop(on);
+        if (beginning)
+            BeginKeptPositions(on, now);
         var placed = Position(on, now);
+        SendKeptMoves(on, now);
         StartDps(on);
         if (carry.Asks(now) && carry.Next(DpsRuns(on), slappy.DpsSpeed(), now) is { } speed)
             slappy.SetDpsSpeed(speed);
@@ -1070,9 +1112,14 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
     /// <summary>A numbered pose takes a moment to reach, so it is done before the start; whether you are in it, or never will be.</summary>
     private bool Posed(Participant you, long now)
     {
-        if (ownFailed || you.Detour != null || AnimPaths.PoseOf(OwnKey(you)).Posture == Posture.Emote || Wanted(you))
+        if (ownFailed || you.Detour != null)
             return true;
-        ownFailed = !own!.Step(player.At(0), OwnKey(you), now);
+        var key = OwnKey(you);
+        var posture = AnimPaths.PoseOf(key).Posture;
+        var character = player.At(0);
+        if (posture == Posture.Emote || (startedOn ? Wanted(you) : OwnEmote.Current(character) == posture && book.Plays(player.Playing(0), key)))
+            return true;
+        ownFailed = !own!.Step(character, key, now);
         return ownFailed;
     }
 
@@ -1086,6 +1133,8 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         if (moving || lineUpFailed || session is not { Host: false } || !config.LineUp || lineUp == null && !heels.Ready)
             return true;
         var you = on.You!;
+        if (!keptJoinPosition)
+            KeepJoinPosition(you, now);
         // A chair can move the host after we first lined up. Follow it through the countdown too.
         if (!startedOn && (linedUp && !on.People[0].Chair || AnimPaths.PoseOf(OwnKey(you)).Posture == Posture.Emote))
             return true;
@@ -1101,7 +1150,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             return false;
         lineUp ??= new LineUp();
         var (spot, turn) = LineUp.Spot(hostAt, hostYaw, you.Place);
-        switch (lineUp.Next(you.Origin(character, yaw), at, yaw, character->GameObject.Rotation, spot, turn, now))
+        switch (lineUp.Next(you.Origin(character, yaw), at, yaw, character->GameObject.Rotation, spot, turn, now, hostAt))
         {
             case LineUpStep.Send:
                 PutOffset(lineUp.Offset, lineUp.Turn);
@@ -1161,8 +1210,8 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
     private void PutBack(Stage on)
     {
         foreach (var person in on.People)
-            if (person.Before is { } before && player.At(person.Index) is var character && character != null && (nint)character == person.Address)
-                before.PutBack(character);
+            if (person.Before is { } before && StillPresent(person))
+                before.PutBack(player.At(person.Index));
     }
 
     /// <summary>Keeps up with who is where, and looks for the files that aren't here; false once it ended.</summary>
@@ -1254,7 +1303,6 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
     {
         if (session is not { SomeoneMissing: true } || you.State != Readiness.Ready || now < nextCarrier || ActorPlayer.Body(player.At(you.Index)) is not { } race)
             return;
-        var looking = session.Invited.Where(person => person.Answer == JoinStage.Missing).Select(person => person.Uid).ToList();
         var files = new Dictionary<string, string>();
         var paths = new Dictionary<string, (string Path, ushort Timeline)>();
         var free = Carriers.Where(key => key != AnimPaths.BaseKey(you.Key) && book.Timeline(key) != null).ToList();
@@ -1275,12 +1323,10 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         carrierMod = (collection, "carrier");
         nextCarrier = now + CarrierRepeat;
         // One a round, whoever hasn't had a turn first: the game loads a file when its timeline starts.
-        var next = looking.Where(paths.ContainsKey).OrderBy(carriersOn.Contains).FirstOrDefault();
+        var next = session.NextCarrier(paths.ContainsKey);
         if (next == null)
             return;
-        if (!carriersOn.Add(next))
-            carriersOn.Remove(next);
-        if (looking.Count > 1)
+        if (session.Invited.Count(person => person.Answer == JoinStage.Missing) > 1)
             nextCarrier = now + 1000;
         if (player.Problem(you.Index, stage.People.First(person => person.Uid == next).Files!.Main) == null)
             player.PlayOver(you.Index, paths[next].Timeline);
@@ -1292,7 +1338,6 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         if (carrierMod is { } mod)
             penumbra.Take(mod.Collection, mod.Tag);
         carrierMod = null;
-        carriersOn.Clear();
         nextCarrier = 0;
     }
 
@@ -1343,7 +1388,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             return;
         }
         // A new invitation while something plays: the user said yes to it at Slappy's prompt, so it takes over.
-        Finish(string.Empty, follows: true);
+        Finish(string.Empty, follows: true, nextKey: joined.MyRole.Key);
         var making = new Stage(book, penumbra, redraws, cast, player, objects, log);
         foreach (var (role, i) in host.Roles.Select((role, i) => (role, i)))
             making.Add(new Participant
@@ -1360,7 +1405,7 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         (length, repeats) = (host.Round / 1000.0, host.Round > 0);
         Enter(host, making.You!);
         dps.AddRange(host.Dps);
-        Notice?.Invoke($"\"{host.Name}\" is getting ready. Moving ends it.", false);
+        Notice?.Invoke($"\"{host.Name}\" is getting ready." + (keys.Locked ? " Movement is locked." : " Moving ends it."), false);
         if (book.Timeline(joined.MyRole.Key) == null)
             Fail(new Refusal("Your game has no such animation.", Cause.Flaw), "Their game doesn't know this animation.");
     }
@@ -1420,12 +1465,35 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         Finish(string.Empty);
     }
 
+    // Called after the forced timeline is released. If a replacement never took over the seat, its previous pose can still be ours.
+    private void EndLocalLoop(Participant? you, string? nextKey)
+    {
+        var key = inheritedChair;
+        inheritedChair = null;
+        var character = player.At(0);
+        if (own == null || character == null || client.IsGPosing || PositionSceneChanging)
+            return;
+        var preparing = you?.ShownSince == 0;
+        if (you != null && own.MatchesLoop(character, OwnKey(you), player.Playing(0), preparing))
+            key = OwnKey(you);
+        else if (key == null || !own.MatchesLoop(character, key, player.Playing(0), false))
+            return;
+        if (ChairSit.Carry(OwnEmote.Current(character), nextKey, config.RealEmotes) && AnimPaths.PoseOf(key).Posture == Posture.Chair)
+            inheritedChair = key;
+        else
+            player.EndLocalLoop(own, key, preparing);
+    }
+
     /// <param name="over">Whether it came to its own end.</param>
     /// <param name="cause">For a problem.</param>
     /// <param name="owe">Whether another begins at once: the caller then sees to the <see cref="redraws"/> of those who aren't in it.</param>
     /// <param name="follows">Whether it ends for another, or another is to come right after it.</param>
-    private void Finish(string status, bool problem = false, string? tell = null, bool over = false, Cause cause = Cause.User, bool owe = false, bool follows = false)
+    /// <param name="nextKey">The next local role when switching directly.</param>
+    private void Finish(string status, bool problem = false, string? tell = null, bool over = false, Cause cause = Cause.User, bool owe = false,
+        bool follows = false, string? nextKey = null)
     {
+        keys.SetLock(false);
+        EndPose();
         if (stage == null && casting == null)
         {
             if (!owe)
@@ -1433,11 +1501,18 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
             return;
         }
         (LastEnding, Endings) = ((Run, problem ? Ended.Problem : over ? Ended.Over : Ended.Stopped, cause, status), Endings + 1);
-        visitOver = follows ? Now + VisitWait : 0;
+        var positions = problem ? null : CapturePositions();
+        if (positions != null)
+            previousPositions = positions;
+        visitOver = follows || positions != null ? Now + VisitWait : 0;
         // Before its DPS end, and Slappy's speed with them.
         carry.End(slappy.Loaded ? slappy.DpsSpeed() : 1, follows, Now);
         NoLoop();
         var ending = stage;
+        // A declined invitation must leave an already matching loop alone. Sitting or changing pose can precede playback.
+        var endLoop = realEmotesInRun && (startedOn || own is { RequestedPose: true });
+        if (ending?.You?.Detour != null)
+            inheritedChair = null;
         // One still on the way was wanted for this only. Those who stand already stay in GPose; outside it, see EndVisits.
         foreach (var partner in casting?.Added ?? [])
             if (OnTheWay(partner))
@@ -1466,8 +1541,10 @@ internal sealed unsafe partial class Director(Configuration config, LibraryStore
         if (ending != null)
         {
             PutBack(ending);
-            ending.End(owe);
+            ending.End(owe, you => EndLocalLoop(endLoop ? you : null, nextKey));
         }
+        else if (inheritedChair != null)
+            EndLocalLoop(null, nextKey);
         if (!owe)
             redraws.Pay();
         // Slappy first: with the animation's speed still told, it could put that back over their own.

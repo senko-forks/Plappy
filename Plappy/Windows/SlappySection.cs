@@ -27,6 +27,8 @@ internal sealed class SlappySection
     // Object indices: whom the switch speaks for (the user, or the first role), and the other one. In GPose either can be someone else.
     private int lead = -1, other = -1;
     private bool receives;
+    private bool self;
+    private int selfActor = -1;
     // Which of the two was picked last: the next pick takes the other's place.
     private bool leadPicked = true;
     // For whom it was last looked at which way round a DPS runs, and whether any ran.
@@ -41,17 +43,15 @@ internal sealed class SlappySection
         var wide = ImGui.GetContentRegionAvail().X;
         DrawStatus(state, starting);
         var both = Pick(state);
-        // In GPose the heart's buttons go by who is picked, also without a DPS.
-        var pick = state.Available && both && (state.DpsOn || state.Posed);
-        if (state.People.Count > 2)
-            DrawPeople(state, pick, wide, gap);
-        ImGui.SetNextItemWidth(wide);
-        Chip.Switch("##side", ref receives, "Give", "Receive", Give, Receive, pick);
-        if (both)
-            Ui.Tooltip(Side(state));
-        // The heart's buttons are for one alone in GPose too.
-        var (giver, receiver) = state.People is [var only] ? (only.Index, only.Index) : receives ? (other, lead) : (lead, other);
-        DrawSpots(state, state.Available && state.DpsOn && state.Problem == null && both, giver, receiver, ref did, wide, gap);
+        PickSelf(state);
+        // In a local cast the heart's buttons go by who is picked, also without a DPS.
+        var pick = state.Available && (state.DpsOn || state.Posed);
+        DrawTabs(state, both, pick, ref did, wide, gap);
+        var useSelf = self || !both;
+        if (useSelf ? state.Posed && both : state.People.Count > 2)
+            DrawPeople(state, useSelf, pick, wide, gap);
+        var (giver, receiver) = useSelf ? (selfActor, selfActor) : receives ? (other, lead) : (lead, other);
+        DrawSpots(state, state.Available && state.DpsOn && state.Problem == null && giver >= 0 && receiver >= 0, useSelf, giver, receiver, ref did, wide, gap);
         DrawLast(state, giver, receiver, ref did, hearts, wide, gap);
         // Below the rest, so nothing moves away under the mouse that just clicked.
         if (state.Refused is not { } refused)
@@ -60,6 +60,27 @@ internal sealed class SlappySection
         ImGui.PushTextWrapPos(0);
         ImGui.TextUnformatted(refused);
         ImGui.PopTextWrapPos();
+    }
+
+    private void DrawTabs(SlappyState state, bool both, bool pick, ref PlayingActions did, float wide, float gap)
+    {
+        var settings = ImGui.GetFrameHeight();
+        var size = new Vector2(MathF.Floor((wide - settings - 3 * gap) / 3), 0);
+        if (Chip.Draw("##give", "Give", both && !self && !receives, pick && both, size, Give, Give))
+            (self, receives) = (false, false);
+        if (both && !self && !receives)
+            Ui.Tooltip(Side(state));
+        ImGui.SameLine(0, gap);
+        if (Chip.Draw("##receive", "Receive", both && !self && receives, pick && both, size, Receive, Receive))
+            (self, receives) = (false, true);
+        if (both && !self && receives)
+            Ui.Tooltip(Side(state));
+        ImGui.SameLine(0, gap);
+        if (Chip.Draw("##self", "Self", self || !both, pick && selfActor >= 0, size, Pink, Coral))
+            self = true;
+        ImGui.SameLine(0, gap);
+        did.DpsSettings = Chip.Draw("##dpsSettings", string.Empty, false, size: new Vector2(settings, 0), icon: FontAwesomeIcon.Cog);
+        Ui.Tooltip("Open Slappy & Grabby's DPS settings.");
     }
 
     /// <summary>One line where there is something to say. Not that the animation hasn't started yet: the header does, and it is only for a moment.</summary>
@@ -112,8 +133,21 @@ internal sealed class SlappySection
         return true;
     }
 
-    /// <summary>The others, or in GPose everyone. The two who are picked have the colours of the switch.</summary>
-    private void DrawPeople(SlappyState state, bool able, float wide, float gap)
+    private void PickSelf(SlappyState state)
+    {
+        if (state.Posed && Find(state, selfActor) != null)
+            return;
+        selfActor = state.Posed && state.People.Count != 0 ? state.People[0].Index : -1;
+        foreach (var person in state.People)
+            if (person.You)
+            {
+                selfActor = person.Index;
+                break;
+            }
+    }
+
+    /// <summary>The others, or in a posed cast everyone. Self picks one actor.</summary>
+    private void DrawPeople(SlappyState state, bool useSelf, bool able, float wide, float gap)
     {
         var people = state.People;
         var shown = state.Posed ? people.Count : people.Count - 1;
@@ -128,9 +162,16 @@ internal sealed class SlappySection
             if (at++ % perRow != 0)
                 ImGui.SameLine(0, gap);
             var gives = index == lead != receives;
+            var selected = useSelf ? index == selfActor : index == lead || index == other;
+            var colour = useSelf ? Pink : gives ? Give : Receive;
             ImGui.PushID(i);
-            if (Chip.Draw("##person", people[i].Name, index == lead || index == other, able, size, gives ? Give : Receive, gives ? Give : Receive))
-                Picked(index, state.Posed);
+            if (Chip.Draw("##person", people[i].Name, selected, able, size, colour, colour))
+            {
+                if (useSelf)
+                    selfActor = index;
+                else
+                    Picked(index, state.Posed);
+            }
             ImGui.PopID();
             Ui.Tooltip(people[i].Name);
         }
@@ -148,26 +189,29 @@ internal sealed class SlappySection
             (lead, leadPicked) = (index, true);
     }
 
-    private static void DrawSpots(SlappyState state, bool able, int giver, int receiver, ref PlayingActions did, float wide, float gap)
+    private static void DrawSpots(SlappyState state, bool able, bool self, int giver, int receiver, ref PlayingActions did, float wide, float gap)
     {
         // All in one row where the panel is wide enough.
+        var first = self ? SlappyPanel.LeftHand : 0;
+        var count = self ? SlappyPanel.RightHand - first + 1 : Spots.Length;
         var widest = 0f;
-        foreach (var spot in Spots)
-            widest = Math.Max(widest, ImGui.CalcTextSize(spot).X);
-        var perRow = (wide - gap * (Spots.Length - 1)) / Spots.Length >= widest + 10 * Theme.Current.Metrics.Scale ? Spots.Length : Spots.Length / 2;
+        for (var i = 0; i < count; i++)
+            widest = Math.Max(widest, ImGui.CalcTextSize(Spots[first + i]).X);
+        var perRow = (wide - gap * (count - 1)) / count >= widest + 10 * Theme.Current.Metrics.Scale ? count : count / 2;
         var tile = new Vector2(MathF.Floor((wide - gap * (perRow - 1)) / perRow), 0);
-        for (var i = 0; i < Spots.Length; i++)
+        for (var i = 0; i < count; i++)
         {
             if (i % perRow != 0)
                 ImGui.SameLine(0, gap);
+            var spot = first + i;
             var (runs, mine) = (false, false);
             string? note = null;
             for (var each = 0; state is { Available: true, DpsOn: true } && each < state.Running.Count; each++)
-                if (state.Running[each] is var dps && dps.Giver == giver && dps.Receiver == receiver && dps.Spot == i)
+                if (state.Running[each] is var dps && dps.Giver == giver && dps.Receiver == receiver && dps.Spot == spot)
                     (runs, mine, note) = (true, dps.Mine, dps.Note);
             var theirs = runs && !mine && !state.Posed;
-            if (Chip.Draw(Spots[i], Spots[i], runs, able && !theirs, tile, Pink, Coral))
-                did.Dps = (giver, receiver, i);
+            if (Chip.Draw(Spots[spot], Spots[spot], runs, able && !theirs, tile, Pink, Coral))
+                did.Dps = (giver, receiver, spot);
             if (theirs)
                 Ui.Tooltip("Only the two of them can end it.");
             else if (note != null)

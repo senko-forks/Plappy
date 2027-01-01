@@ -46,7 +46,7 @@ internal static partial class AnimPaths
         Body().Match(path) is { Success: true } match && Playable(match.Groups[2].Value) ? new PapPath(match.Groups[1].Value, match.Groups[2].Value) : null;
 
     /// <summary>Emotes and idles only: movement, faces and the height-adjusting layers over a hug aren't something to pick.</summary>
-    private static bool Playable(string key) =>
+    public static bool Playable(string key) =>
         key.StartsWith("emote/", StringComparison.Ordinal) || key.StartsWith("emote_sp/", StringComparison.Ordinal) || key == "resident/idle";
 
     /// <summary>The key without its part of the emote: <c>emote/s_pose01_loop</c> and <c>_start</c> are both <c>emote/s_pose01</c>.</summary>

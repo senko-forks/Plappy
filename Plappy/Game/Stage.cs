@@ -227,7 +227,7 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
         var host = player.At(first.Index);
         var drawn = Place(host, out yaw);
         // The invitation's distance check comes before the first measurement of an existing seat.
-        if (drawn == null || height is not { } shoes || first.State == Readiness.NoFile && first.Chair && OwnEmote.Current(host) == Posture.Chair)
+        if (drawn == null || height is not { } shoes || first.State == Readiness.NoFile && OwnEmote.Current(host) == Posture.Chair)
             return drawn;
         yaw = host->GameObject.Rotation;
         // No offset beyond the seat: Simple Heels isn't raising them here.
@@ -244,8 +244,9 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
             return;
         foreach (var person in people)
         {
+            // Your native chair offset also applies while a standing role's timeline is held over that seat.
             if (ground != null && person.Cast == null && (person.You || person == people[0]) &&
-                person.Index >= 0 && person.Chair && person.State is Readiness.Drawing or Readiness.Ready)
+                person.Index >= 0 && person.State is Readiness.Drawing or Readiness.Ready)
                 person.NoteSeat(player.At(person.Index));
             if (person.Index < 0 || person.Files == null || person.State is Readiness.Ready or Readiness.Failed)
                 continue;
@@ -260,13 +261,14 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
                     (person.State, person.Problem) = (Readiness.Failed, unsafeNow);
                     continue;
                 }
-                // Each client asks only for its own seat. Wait for Sit to pick the posture before choosing the ground copy.
+                // Choose files after the native sit or stand has settled. Only the player can change their own posture.
                 if (ground != null && person.Cast == null && (!person.You || emote != null))
                 {
                     var character = player.At(person.Index);
-                    if (person.You && person.Chair && !emote!.Chair.Settled(OwnEmote.Current(character), now, OwnEmote.TrySit))
+                    var step = person.You ? emote!.Prepare(character, person.Key, now) : StandStep.Ready;
+                    if (step == StandStep.Wait)
                         continue;
-                    if (ground.Needed(character, person.Key, person.You))
+                    if (step == StandStep.UseGround || ground.Needed(character, person.Key, person.You))
                         person.Ground = ground.Copy(person.Files.Main);
                 }
                 if (Put(person) is not { } changed)
@@ -473,7 +475,7 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
     /// made. Whoever's own emote isn't playing it after a moment gets it from here, on this screen, unless they went on to something else
     /// (<see cref="Watch"/>).
     /// </summary>
-    public void Play(double elapsed, float rate, long now, bool force)
+    public void Play(double elapsed, float rate, long now, bool force, OwnEmote? emote)
     {
         player.Tick();
         // Whoever joins in goes last, by where the others are in this frame.
@@ -485,15 +487,23 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
                 person.Once.Away(now);
             if (person.Index < 0 || person.State != Readiness.Ready || person.Files is not { } files || book.Timeline(person.Key) is not { } timeline)
                 continue;
+            var character = player.At(person.Index);
+            var drawn = ActorPlayer.Skeleton(character) != null;
+            var redrawn = drawn && person.Undrawn;
+            person.Undrawn = !drawn;
             var on = Shows(person);
+            // Wait for the new body before asking again. Its time spent undrawn doesn't count against the request.
+            if (drawn && person.You && emote != null && person.Detour == null && person.Ground == null && !player.Holds(person.Index) &&
+                AnimPaths.PoseOf(person.Key).Posture == Posture.Emote && emote.Ask(timeline, on, now, character->Mode, redrawn))
+            {
+                person.OffSince = now;
+                on = Shows(person);
+            }
             if (on)
                 person.OffSince = 0;
             else if (person.OffSince == 0)
                 person.OffSince = now;
             // Drawn again, the clip starts over though it still shows, at a speed Slappy may set: it joins in too.
-            var drawn = ActorPlayer.Skeleton(player.At(person.Index)) != null;
-            var redrawn = drawn && person.Undrawn;
-            person.Undrawn = !drawn;
             if (redrawn)
                 person.Prop.Reset();
             var late = on && drawn && person.Detour == null && player.Holds(person.Index) && person.Prop.Due(player.PropStands(person.Index, files.Extra.Keys), now);
@@ -620,7 +630,7 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
                 continue;
             var (spot, turn) = LineUp.Spot(at, hostYaw, person.Place);
             var off = Vector3.Distance(here, spot);
-            if (off < .01f && Math.Abs(LineUp.Wrap(turn - yaw)) < .01f || off > LineUp.Reach)
+            if (off < .01f && Math.Abs(LineUp.Wrap(turn - yaw)) < .01f || !LineUp.CanShift(here, spot, at))
             {
                 // Written every frame once it began: the game puts them back as it moves them.
                 if (person.MisplacedSince != long.MinValue)
@@ -749,7 +759,7 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
 
     /// <summary>Everything back as it was: the timelines let go, the files off, and everyone who had some drawn again.</summary>
     /// <param name="owe">Whether another begins at once, which may draw them again itself (<see cref="OwedRedraws"/>).</param>
-    public void End(bool owe)
+    public void End(bool owe, Action<Participant> endLocalLoop)
     {
         // Those last whose place someone else has by now: that may be another of these, whose hold isn't to be forgotten.
         foreach (var person in people.OrderBy(Replaced))
@@ -760,6 +770,8 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
             else
             {
                 player.Release(person.Last);
+                if (person is { You: true, Last: 0, Detour: null })
+                    endLocalLoop(person);
                 TurnBack(person);
             }
             if (person.Collection is { } collection)
@@ -792,6 +804,8 @@ internal sealed unsafe class Stage(EmoteBook book, PenumbraLink penumbra, OwedRe
         }
 
         // The address doesn't tell: the game gives it again with the place.
-        bool Replaced(Participant person) => person.Entity is { } entity && objects[person.Last]?.EntityId != entity;
+        bool Replaced(Participant person) => person.Last >= ActorPlayer.FirstGPose &&
+            (cast.Of(person.Last) != person.Cast || objects.GetObjectAddress(person.Last) != person.Address) ||
+            person.Entity is { } entity && objects[person.Last]?.EntityId != entity;
     }
 }

@@ -20,6 +20,16 @@ internal static class CastScenarios
         Same("You can take one role only.", CastPlan.Problem([You, New(Copy), You]), "you twice");
         Same("Everyone can take one role only.", CastPlan.Problem([Actor(201), You, Actor(201)]), "an actor twice");
         Same(null, CastPlan.Problem([Actor(201), Actor(202)]), "two actors");
+        var picked = new CastPick.Actor(201, 0x1234, 7);
+        Check(picked.Matches(0x1234, 7) && !picked.Matches(0x4321, 7), "a cast pick needs its original actor");
+        Check(!picked.Matches(0x1234, null) && !picked.Matches(0x1234, 8), "a removed cast pick cannot select a replacement at the same address");
+        Check(!new CastPick.Actor(201, 0x1234).Matches(0x1234, 8), "a scene pick cannot become a spawned partner");
+        var buffer = "Partner\0old"u8.ToArray();
+        var identity = new SpawnIdentity(buffer, 17);
+        buffer[0] = (byte)'X';
+        Check(identity.Matches("Partner\0new"u8, 17), "bytes after the name terminator do not identify a partner");
+        Check(!identity.Matches(buffer, 17) && !identity.Matches("Partner"u8, 18), "a reused slot cannot inherit cleanup by address alone");
+        Check(!identity.Matches("Partner Two"u8, 17), "require the entire name");
         Same(null, CastPlan.Problem([You, .. Enumerable.Repeat(New(Copy), CastPlan.MostNew)]), "the most new partners");
         Same("Plappy can add 5 partners at most.", CastPlan.Problem([You, .. Enumerable.Repeat(New(Copy), CastPlan.MostNew + 1)]), "one more");
     }
@@ -33,6 +43,12 @@ internal static class CastScenarios
         for (var i = 0; i < 20; i++)
             files = RecentFiles.With(files, $@"C:\Looks\{i}.mcdf");
         Check(files.Count == RecentFiles.Most && files[0] == @"C:\Looks\19.mcdf" && files[^1] == @"C:\Looks\12.mcdf", "the oldest go");
+
+        var existing = typeof(CastScenarios).Assembly.Location;
+        var missing = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid()}.mcdf");
+        files = [missing, existing, missing + ".old"];
+        Check(RecentFiles.RemoveMissing(files) && files.SequenceEqual([existing]), "only existing files remain");
+        Check(!RecentFiles.RemoveMissing(files), "opening again needs no save");
     }
 
     public static void Seats()

@@ -58,6 +58,39 @@ internal sealed class WireClip
         return Vector3.Lerp(frames[from][point], frames[(from + 1) % frames.Length][point], at - (int)at);
     }
 
+    /// <summary>A missing or locked cache entry just means sampling the animation again.</summary>
+    public static WireClip? Cached(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        try
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return Read(stream);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Different animation files can have the same content. Publish a complete clip even when both are sampled at once.</summary>
+    public void Save(string path)
+    {
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var stream = File.Create(temp))
+                Write(stream);
+            File.Move(temp, path, true);
+        }
+        catch
+        {
+            File.Delete(temp);
+            throw;
+        }
+    }
+
     public void Write(Stream stream)
     {
         using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true);

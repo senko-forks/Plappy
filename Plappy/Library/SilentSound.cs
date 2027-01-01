@@ -71,8 +71,8 @@ internal static partial class SilentSound
     {
         var paths = files.Extra.Keys.Where(IsSound).ToHashSet(StringComparer.Ordinal);
         foreach (var file in files.Paps.Values.Concat(files.Extra.Where(pair => pair.Key.EndsWith(".tmb", StringComparison.Ordinal)).Select(pair => pair.Value)))
-            try { paths.UnionWith(Named(File.ReadAllBytes(file)).Where(Mutes)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            try { paths.UnionWith(Named(AnimationFile.Read(file)).Where(Mutes)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         return [.. paths];
     }
 

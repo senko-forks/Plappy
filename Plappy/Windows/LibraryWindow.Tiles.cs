@@ -158,20 +158,12 @@ internal sealed partial class LibraryWindow
                 var (name, problem) = pictures.Import(file);
                 note = problem ?? string.Empty;
                 if (name != null)
-                    SetPicture(animation.Id, name);
+                    library.SetPicture(animation.Id, name, pictures.Delete);
             });
         if (ImGui.MenuItem("Take a picture in GPose", string.Empty, false, inGPose() && !job.Running && !director.Active && animation.Roles.Count > 1))
             note = job.Start([animation.Id]) ?? string.Empty;
         if (mine?.Picture != null && ImGui.MenuItem("Back to the wireframe"))
-            SetPicture(animation.Id, null);
-    }
-
-    private void SetPicture(string id, string? name)
-    {
-        var old = library.Note(id)?.Picture;
-        Save(() => library.Edit(id, note => note.Picture = name));
-        if (old != null)
-            pictures.Delete(old);
+            library.SetPicture(animation.Id, null, pictures.Delete);
     }
 
     /// <summary>The user's picture, else the animation's wireframe, else a stand-in. Whether it is a picture.</summary>

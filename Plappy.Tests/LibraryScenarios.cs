@@ -178,6 +178,11 @@ internal static class LibraryScenarios
             Check(store.Note("Top|emote/a|New|emote/b")?.Hidden == true, "also for a partner's mod");
             Check(store.Find("New|emote/kiss") is { Id: "New|emote/kiss" } kiss && kiss.Roles[0].Mod == "New" && kiss.Roles[1].Mod == "Top", "an edit does, with its roles");
             Same("New", store.Find(made.Id)?.Roles[0].Mod, "and an animation of the user's own");
+            Same(made.Id, LibraryStore.Moved(made.Id, "own", "New"), "renaming a mod called own leaves made ids alone");
+            Same("New|emote/hug", LibraryStore.Moved("own|emote/hug", "own", "New"), "a scanned mod called own can move");
+            Same("Duo|emote/a|Old", LibraryStore.Moved("Duo|emote/a|Old", "Old", "New"), "a version named like the folder stays put");
+            Same("Duo|emote/a|Old|Fast", LibraryStore.Moved("Duo|emote/a|Old|Fast", "Old", "New"), "a group named like the folder stays put");
+            Same("New|emote/a|Top|resident/idle", LibraryStore.Moved("Old|emote/a|Top|resident/idle", "Old", "New"), "the first of a matched pair moves");
 
             store.Edit(made.Id, note => (note.Custom, note.Favourite) = (null, true));
             store.Save();
@@ -209,15 +214,34 @@ internal static class LibraryScenarios
             var (first, third) = (new Placement(.1f, .2f, .3f, 40), new Placement(1, 0, 0, -90));
             store.Edit("Hug|a", note => (note.Offsets[0], note.Offsets[2], note.Spots[2]) = (first, third, first));
             store.Edit("Hug|b", note => note.Places[2] = third);
+            var turn = new SavedBoneTurn("j_kao", 1, .1f, 0, 0, .995f);
+            store.Edit("Hug|a", note =>
+            {
+                note.KeepPose(PosePlacement.Offset, 2, [turn]);
+                note.KeepPose(PosePlacement.Joined, 2, [turn with { Partial = 0 }]);
+            });
+            store.Edit("Hug|b", note => note.KeepPose(PosePlacement.Cast, 0, [turn]));
             store.Save();
             var again = new LibraryStore(path);
             again.Load();
             Check(again.Note("Hug|a") is { } kept && kept.Offsets[0] == first && kept.Offsets[2] == third && kept.Spots[2] == first, "saved places come back");
             again.Edit("Hug|a", note => note.MoveRoles([0, 2, -1]));
+            Check(again.Note("Hug|a")?.Poses is [{ Role: 1, Placement: PosePlacement.Offset } saved, { Role: 1, Placement: PosePlacement.Joined }] &&
+                saved.Turns.Single() == turn, "saved bone turns survive serialization and role changes by placement type");
+            again.Edit("Hug|a", note => note.KeepPose(PosePlacement.Joined, 1, []));
+            Check(again.Note("Hug|a")?.Poses is [{ Placement: PosePlacement.Offset }], "clearing a joined pose preserves the host's");
+            Check(again.Note("Hug|b")?.Poses is [{ Role: 0, Placement: PosePlacement.Cast }], "a cast anchor can save its pose without a personal offset");
             Check(again.Note("Hug|a") is { Offsets.Count: 2, Spots.Count: 1 } moved && moved.Offsets[1] == third && moved.Spots[1] == first, "they go along when a role before them is removed");
             Check(again.Note("Hug|b") is { Spots.Count: 0 } group && group.Places[2] == third, "those for GPose come back by themselves");
             again.Edit("Hug|b", note => note.MoveRoles([0, 2, -1]));
             Check(again.Note("Hug|b") is { Places.Count: 1 } shifted && shifted.Places[1] == third, "and go along too");
+            again.Edit("Hug|a", note =>
+            {
+                note.KeepPose(PosePlacement.Cast, 1, [turn]);
+                note.ForgetPersonalPlaces(1);
+                Check(note.Poses is [{ Placement: PosePlacement.Cast }] && !note.Offsets.ContainsKey(1) && !note.Spots.ContainsKey(1),
+                    "forgetting personal placements also forgets the pose but keeps cast settings");
+            });
             again.Edit("Hug|a", note => note.MoveRoles([]));
             again.Edit("Hug|b", note => note.MoveRoles([]));
             again.Save();
@@ -434,16 +458,68 @@ internal static class LibraryScenarios
             again.SetFound([split]);
             Same(split.Id, again.View(LibraryView.Favourites, null, "").Single().Id, "the new id already has its own note");
 
+            Pictures(Path.Combine(folder, "previews.json"));
             File.WriteAllText(path, "{ not json");
             var broken = new LibraryStore(path);
             broken.Load();
             Check(broken.Problem != null && Directory.GetFiles(folder, "*.unreadable-*").Length == 1, "an unreadable file is kept");
+            foreach (var invalid in new[] { "null", """{"Categories":null}""", """{"Animations":{"a":null}}""",
+                """{"Animations":{"a":{"Poses":[null]}}}""", """{"Animations":{"a":{"Custom":{"Roles":[null]}}}}""" })
+            {
+                File.WriteAllText(path, invalid);
+                broken.Load();
+                Check(broken.Problem != null && broken.All.Count == 0 && broken.Categories.Count == 0, "an incomplete library is set aside safely");
+                broken.Save();
+                Check(Directory.GetFiles(folder, "*.unreadable-*").Any(file => File.ReadAllText(file) == invalid), "the exact damaged file is recoverable");
+            }
         }
         finally
         {
             Directory.Delete(folder, true);
         }
         Search();
+    }
+
+    private static void Pictures(string path)
+    {
+        var store = new LibraryStore(path);
+        var deleted = new List<string>();
+        var made = new PairAnimation { Name = "Mine" };
+        store.Keep(made);
+        store.SetPicture(made.Id, "first.png", deleted.Add);
+
+        Directory.CreateDirectory(path + ".tmp");
+        store.SetPicture(made.Id, "second.png", deleted.Add);
+        var disk = new LibraryStore(path);
+        disk.Load();
+        Check(store.Problem != null && deleted.Count == 0 && disk.Note(made.Id)?.Picture == "first.png", "a failed replacement keeps the saved preview");
+        Directory.Delete(path + ".tmp");
+        store.Save();
+        disk.Load();
+        Check(deleted is ["first.png"] && disk.Note(made.Id)?.Picture == "second.png", "retry removes the old preview after saving");
+
+        var absent = new PairAnimation { Id = "own|emote/hug", Name = "Edited", Roles = [new AnimRole()] };
+        store.Keep(absent);
+        store.Edit(absent.Id, note =>
+        {
+            note.Favourite = true;
+            note.Offsets[0] = new Placement(.1f, 0, 0, 0);
+            note.KeepPose(PosePlacement.Offset, 0, [new SavedBoneTurn("j_kubi", 0, 0, 0, 0, 1)]);
+        });
+        store.SetPicture(absent.Id, "SECOND.png", deleted.Add);
+        store.Reset(absent, deleted.Add);
+        store.Reset(made, deleted.Add);
+        disk.Load();
+        Check(disk.Note(absent.Id) is { Favourite: true, Picture: "SECOND.png", Custom: null }, "reset keeps the preview of a missing mod named own");
+        Check(disk.Note(absent.Id) is { Offsets.Count: 1, Poses: [{ Role: 0 }] }, "reset while the scan is unavailable keeps saved placements and poses");
+        Check(disk.Note(made.Id) == null && deleted is ["first.png"], "deleting a made animation keeps a shared preview");
+        store.SetPicture(absent.Id, null, deleted.Add);
+        Check(deleted is ["first.png", "SECOND.png"], "the last reference releases the preview");
+        store.SetFound([new PairAnimation { Id = absent.Id, Roles = [new AnimRole(), new AnimRole()] }]);
+        store.Keep(absent);
+        store.Reset(absent, deleted.Add);
+        disk.Load();
+        Check(disk.Note(absent.Id) is { Offsets.Count: 0, Poses.Count: 0 }, "reset clears incompatible placements when the original has a different role count");
     }
 
     /// <summary>What a search finds, over the views and by more than the names.</summary>
@@ -497,7 +573,12 @@ internal static class LibraryScenarios
         {
             var path = Path.Combine(folder, "library.json");
             var first = new LibraryStore(path);
-            first.Edit("a", note => note.Favourite = true);
+            first.Edit("a", note =>
+            {
+                note.Favourite = true;
+                note.Picture = "old.png";
+                note.Spots[1] = new Placement(0, 0, 1, 0);
+            });
             first.AddCategory("Cuddles");
             first.Save();
             var saved = File.ReadAllText(path);
@@ -508,6 +589,7 @@ internal static class LibraryScenarios
                 store.Load();
                 Check(store.Problem != null, "a file another program has is reported");
                 store.Edit("b", note => note.Favourite = true);
+                store.Edit("a", note => note.Offsets[0] = new Placement(0, 1, 0, 0));
                 store.Save();
             }
             Same(saved, File.ReadAllText(path), "nothing is written over a file that couldn't be read");
@@ -516,6 +598,7 @@ internal static class LibraryScenarios
             again.Load();
             Check(store.Problem == null && again.Note("a")?.Favourite == true && again.Note("b")?.Favourite == true && again.Categories.Count == 1,
                 "once it can be read, what was changed meanwhile goes over it");
+            Check(again.Note("a") is { Picture: "old.png", Spots.Count: 1, Offsets.Count: 1 }, "a new offset preserves the same animation's old picture and spot");
         }
         finally
         {

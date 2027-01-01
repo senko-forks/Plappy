@@ -60,7 +60,9 @@ internal enum Can
     /// <summary>Knows of the playlist.</summary>
     Queue = 2,
 
-    All = Speed | Queue,
+    HandContact = 4,
+
+    All = Speed | Queue | HandContact,
 }
 
 /// <summary>
@@ -100,6 +102,7 @@ internal sealed record HostPacket(string Session, string Name, string Source, lo
 
     /// <summary>Who can be moved through their own Simple Heels now, one bit per role.</summary>
     public int Movable { get; init; }
+    public HandSpots?[]? Hands { get; init; }
 }
 
 internal enum JoinStage
@@ -143,6 +146,7 @@ internal sealed record JoinPacket(string Session, JoinStage Stage, string Why)
     public bool Movable { get; init; }
     public int SeenMove { get; init; }
     public IReadOnlyList<SharedMove> Moves { get; init; } = [];
+    public HandSpots? Hands { get; init; }
 }
 
 /// <summary>
@@ -196,6 +200,24 @@ internal static partial class PairPacket
             packet = packet with { Queue = queue with { Entries = entries.Count > 1 ? [.. entries.SkipLast(1)] : first.Title.Length > 0 ? [first with { Title = string.Empty }] : first.Out != 0 ? [first with { Out = 0 }] : [] } };
             text = Write(packet, name, part);
         }
+        if (text.Length > MaxLength && packet.Hands is { } hands)
+        {
+            // Keep the participants' identifiers and emote data in full. Only shorten cosmetic labels further.
+            text = Write(packet, 1, 1);
+            if (text.Length <= MaxLength)
+                return text;
+            var fewer = (HandSpots?[])hands.Clone();
+            packet = packet with { Hands = fewer };
+            for (var i = fewer.Length - 1; i >= 0 && text.Length > MaxLength; i--)
+                if (fewer[i] is { Released: false } held)
+                {
+                    fewer[i] = held with { Left = null, Right = null, Omitted = true };
+                    text = Write(packet, 1, 1);
+                }
+            // Even the release revisions take a few bytes. The base session still takes priority.
+            if (text.Length > MaxLength)
+                text = Write(packet with { Hands = null, Can = packet.Can & ~Can.HandContact }, 1, 1);
+        }
         return text;
     }
 
@@ -227,6 +249,8 @@ internal static partial class PairPacket
         // Keep the eleven fields of a role readable by an older partner.
         if (packet.Roles.Any(role => role.Move != 0))
             text["u"] = new JsonArray([.. packet.Roles.Select(role => (JsonNode)role.Move)]);
+        if (packet.Hands != null && packet.Can.HasFlag(Can.HandContact))
+            text["f"] = ContactPacket.Write(packet.Hands);
         return text.ToJsonString(Plain);
     }
 
@@ -263,6 +287,19 @@ internal static partial class PairPacket
         if (packet.Moves.Count > 0)
             text["u"] = new JsonArray([.. packet.Moves.Select(move => new JsonArray(move.Role, move.Number, Short(move.Place.Left),
                 Short(move.Place.Up), Short(move.Place.Forward), Short(move.Place.Turn)))]);
+        if (packet.Hands != null && packet.Can.HasFlag(Can.HandContact))
+        {
+            text["f"] = ContactPacket.Write([packet.Hands]);
+            if (text.ToJsonString(Plain).Length > MaxLength)
+            {
+                text["w"] = Cut(packet.Why, 1);
+                if (packet.Queue is { } queueToShorten)
+                {
+                    text.Remove("x");
+                    Write(text, queueToShorten with { Entries = [] });
+                }
+            }
+        }
         return text.ToJsonString(Plain);
     }
 
@@ -307,7 +344,7 @@ internal static partial class PairPacket
         if (root.TryGetProperty("q", out var told) && (queue = Queue(root, told, 1)) == null || Mask(root, "g", 1) is not { } posing || Mask(root, "b", 1) is not { } movable)
             return null;
         var seen = root.TryGetProperty("a", out var ack) ? ack.GetInt32() : 0;
-        if (seen < 0 || !Enum.IsDefined(stage))
+        if (seen < 0 || !Enum.IsDefined(stage) || !ContactPacket.Read(root, 1, MaxRoles, out var hands))
             return null;
         List<SharedMove>? moves = null;
         if (root.TryGetProperty("u", out var requests))
@@ -328,6 +365,7 @@ internal static partial class PairPacket
         {
             Place = place, Can = Able(root), Ask = ask, Queue = queue, Posing = posing != 0, Mute = Muted(root),
             Movable = movable != 0, SeenMove = seen, Moves = moves == null ? Array.Empty<SharedMove>() : moves,
+            Hands = hands?[0],
         };
     }
 
@@ -428,10 +466,10 @@ internal static partial class PairPacket
                 roles[i] = roles[i] with { Move = number };
             }
         }
-        return roles.DistinctBy(role => role.Uid).Count() != roles.Count
+        return roles.DistinctBy(role => role.Uid).Count() != roles.Count || !ContactPacket.Read(root, roles.Count, roles.Count, out var hands)
             ? null
             : new HostPacket(session, Clean(root.GetProperty("n").GetString(), 60), Clean(root.GetProperty("m").GetString(), 60), root.GetProperty("t").GetInt64(), roles)
-                { Dps = dps, Round = round, Height = height, Can = Able(root), Pace = pace, Queue = queue, Posing = posing, Muted = Muted(root), Movable = movable };
+                { Dps = dps, Round = round, Height = height, Can = Able(root), Pace = pace, Queue = queue, Posing = posing, Muted = Muted(root), Movable = movable, Hands = hands };
     }
 
     public static string NewSession() => Random.Shared.Next().ToString("x8", CultureInfo.InvariantCulture);

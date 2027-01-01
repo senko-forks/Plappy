@@ -24,7 +24,7 @@ internal interface IViewPair
 
 /// <summary>
 /// Which of two windows is shown: the library, or the panel of what plays. The panel takes the library's place as an animation starts, and
-/// gives it back at the end. Without a window of Plappy's nothing opens by itself. It knows nothing of the game, so the preview has one too.
+/// gives it back at the end. A new partner animation opens the panel when both windows are closed.
 /// </summary>
 internal sealed class ViewSwitch(IViewPair pair)
 {
@@ -32,6 +32,7 @@ internal sealed class ViewSwitch(IViewPair pair)
     private bool panelLast = true, back;
     // Whether the library was open in the last frame and wasn't closed from here since.
     private bool libraryOpen;
+    private int? lastPartnerRun;
 
     /// <summary>Whether an animation plays.</summary>
     public bool Plays { get; private set; }
@@ -40,7 +41,7 @@ internal sealed class ViewSwitch(IViewPair pair)
     public bool Seen => pair.LibraryOpen || pair.PanelOpen && back;
 
     /// <summary>Every frame before the windows are drawn, also while they are closed.</summary>
-    public void Frame(bool plays)
+    public void Frame(bool plays, int? partnerRun = null)
     {
         // Someone who closes the library doesn't want it back, nor the panel if the heart still grows.
         if (libraryOpen && !pair.LibraryOpen)
@@ -59,6 +60,9 @@ internal sealed class ViewSwitch(IViewPair pair)
             else
                 End();
         }
+        if (plays && partnerRun.HasValue && partnerRun != lastPartnerRun && !pair.LibraryOpen && !pair.PanelOpen)
+            Show(true);
+        lastPartnerRun = partnerRun;
         if (pair.StepHeart())
             Open(true);
         libraryOpen = pair.LibraryOpen;

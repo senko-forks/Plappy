@@ -110,11 +110,7 @@ internal sealed class PictureJob(Configuration config, Director director, WireMa
             }
             if (saving.IsCompletedSuccessfully)
             {
-                var old = library.Note(queue[at])?.Picture;
-                library.Edit(queue[at], note => note.Picture = saving.Result);
-                library.Save();
-                if (old != null)
-                    pictures.Delete(old);
+                library.SetPicture(queue[at], saving.Result, pictures.Delete);
                 Made++;
                 Next();
             }

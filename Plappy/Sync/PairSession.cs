@@ -36,6 +36,7 @@ internal sealed class Invited(string uid)
 
     /// <summary>This clock less theirs, by their fastest packet.</summary>
     public long Offset { get; set; } = long.MaxValue;
+    public long SentAt { get; set; } = long.MinValue;
 }
 
 /// <summary>
@@ -64,6 +65,9 @@ internal sealed class PairSession
     private Pace? told;
     private float? awaited;
     private IReadOnlyList<QueueEntry> own = [];
+    private HandSpots? myHands;
+    private long hostSentAt = long.MinValue;
+    private int carrier;
 
     private PairSession(string id, bool host, string self, HostPacket packet, long now)
     {
@@ -115,6 +119,19 @@ internal sealed class PairSession
     /// <summary>Someone looked in their mods and their file isn't there: the host has the sync plugins carry it.</summary>
     public bool SomeoneMissing => Host && Stage == SessionStage.Preparing && invited.Any(person => person.Answer == JoinStage.Missing);
 
+    /// <summary>Retry each missing partner in turn while the sync plugins are still delivering their files.</summary>
+    public string? NextCarrier(Func<string, bool> available)
+    {
+        for (var i = 0; i < invited.Count; i++)
+        {
+            var next = invited[carrier];
+            carrier = (carrier + 1) % invited.Count;
+            if (next.Answer == JoinStage.Missing && available(next.Uid))
+                return next.Uid;
+        }
+        return null;
+    }
+
     /// <summary>
     /// Everyone said yes and looked in their own mods; until then the host puts nothing on anyone, since what they found decides whether a
     /// file has to be carried. Always true for someone who joined.
@@ -126,6 +143,34 @@ internal sealed class PairSession
     /// who tells for all and not whose it is.
     /// </summary>
     public string? Without(Can what) => Host ? invited.Find(person => !person.Can.HasFlag(what))?.Uid : Packet.Can.HasFlag(what) ? null : HostUid;
+
+    /// <summary>Per-owner revisions belong to this session. Keep a release until everyone has had a chance to see it.</summary>
+    public void SetHands(HandSpot? left, HandSpot? right)
+    {
+        if (Stage != SessionStage.Playing || myHands?.Left == left && myHands?.Right == right)
+            return;
+        var next = new HandSpots((myHands?.Revision ?? 0) + 1, left, right);
+        if (!next.Fits(Packet.Roles.Count))
+            return;
+        myHands = next;
+        if (Host)
+            KeepHands(0, next);
+    }
+
+    public HandSpots? HandsFor(int role) => Stage != SessionStage.Playing || !Packet.Can.HasFlag(Can.HandContact) ||
+        role < 0 || role >= Packet.Roles.Count ? null : Packet.Roles[role].Uid == Self ? myHands : Packet.Hands?[role];
+
+    private void KeepHands(int role, HandSpots next, bool newerSnapshot = false)
+    {
+        var before = Packet.Hands?[role];
+        // A newer host snapshot can restore a fit omitted for space; a real release needs a new owner revision.
+        if (before != null && (before.Revision > next.Revision || before.Revision == next.Revision &&
+            (before == next || before.Released && !before.Omitted || !next.Released && !(newerSnapshot && before.Omitted))))
+            return;
+        var hands = Packet.Hands == null ? new HandSpots?[Packet.Roles.Count] : (HandSpots?[])Packet.Hands.Clone();
+        hands[role] = next;
+        Packet = Packet with { Hands = hands };
+    }
 
     /// <summary>For someone who joined: what they tell the host of the playlist; null for nothing, also while someone's Plappy knows of none.</summary>
     public ToldQueue? OwnQueue => own.Count > 0 && Without(Can.Queue) == null ? new ToldQueue(own.Count, [.. own.Take(ToldQueue.Most)]) : null;
@@ -191,18 +236,19 @@ internal sealed class PairSession
     public JoinPacket Answer(JoinStage at, string why, Placement? own, Placement current) => new(Id, at, why)
     {
         Place = own ?? (SeenMove != 0 ? current : null), Can = Can.All, Ask = Ask, Queue = OwnQueue, Posing = Posing, Mute = OwnMute,
-        Movable = Movable, SeenMove = SeenMove, Moves = moves,
+        Movable = Movable, SeenMove = SeenMove, Moves = moves, Hands = at == JoinStage.Ready && Without(Can.HandContact) == null ? myHands : null,
     };
 
     /// <summary>Update availability each tick and take a new request once. Never catch up on moves missed while unavailable.</summary>
-    public Placement? TakeMove(bool ready)
+    public Placement? TakeMove(bool ready, bool anchorReady = true)
     {
         var was = Movable;
-        Movable = ready && Stage == SessionStage.Playing && !Posing;
+        Movable = ready && Stage == SessionStage.Playing && !Posing && (was || anchorReady);
         if (was != Movable)
             TellMovable();
         var mine = MyRole;
-        if (mine.Move <= SeenMove)
+        // A redraw can briefly hide the host while we are still willing to move. Keep the latest request unacknowledged.
+        if (mine.Move <= SeenMove || Movable && !anchorReady)
             return null;
         SeenMove = mine.Move;
         return was && Movable && SharedMove.InReach(mine.Place, rounded: true) ? mine.Place : null;
@@ -262,7 +308,7 @@ internal sealed class PairSession
     public static PairSession? Join(HostPacket packet, string from, string self, long now) =>
         packet.Roles[0].Uid != from || from == self || packet.Roles.All(role => role.Uid != self)
             ? null
-            : new PairSession(packet.Session, false, self, packet with { Start = 0 }, now);
+            : new PairSession(packet.Session, false, self, packet with { Start = 0, Hands = null }, now);
 
     /// <summary>The host changes what it tells the others before the start (a carrier path).</summary>
     public void Update(Func<HostPacket, HostPacket> change)
@@ -341,25 +387,43 @@ internal sealed class PairSession
     {
         if (Stage == SessionStage.Ended)
             return;
+        // Slappy relays snapshots. A late one mustn't roll back readiness, placement, speed or the playlist.
+        var sentAt = now - age;
         if (!Host && uid == HostUid && packet is HostPacket host && host.Session == Id)
         {
+            static (string, string, string, long) Identity(PacketRole role) => (role.Uid, role.Key, role.Hash, role.Size);
+            if (sentAt < hostSentAt || !host.Roles.Select(Identity).SequenceEqual(Packet.Roles.Select(Identity)))
+                return;
+            var newer = sentAt > hostSentAt;
+            hostSentAt = sentAt;
             offset = offset is { } known ? Math.Min(known, age) : age;
             var queue = Packet.Queue;
-            // The roles, the DPS and the rounds don't change once it is agreed; only the carriers and the start do, and where people stand and how high.
-            if (host.Roles.Select(role => (role.Uid, role.Key, role.Hash)).SequenceEqual(Packet.Roles.Select(role => (role.Uid, role.Key, role.Hash))))
-                Packet = Stage == SessionStage.Preparing
-                    ? host with { Dps = Packet.Dps, Round = Packet.Round }
-                    : Packet with
-                    {
-                        Height = host.Height, Can = host.Can, Queue = host.Queue, Posing = host.Posing, Muted = host.Muted, Movable = host.Movable,
-                        Roles = [.. Packet.Roles.Zip(host.Roles, (role, next) => next.Move < role.Move ? role : role with { Place = next.Place, Move = next.Move })],
-                    };
+            if (host.Hands is { } hands && hands.Length == Packet.Roles.Count && host.Start != 0 && host.Can.HasFlag(Can.HandContact))
+            {
+                for (var role = 0; role < hands.Length; role++)
+                    if (hands[role] is { } next && next.Fits(hands.Length) && Packet.Roles[role].Uid != Self)
+                        KeepHands(role, next, newer);
+            }
+            else if (!host.Can.HasFlag(Can.HandContact) && Packet.Hands is { } previous)
+            {
+                for (var role = 0; role < previous.Length; role++)
+                    if (previous[role] is { Released: false } held)
+                        KeepHands(role, held with { Left = null, Right = null, Omitted = true });
+            }
+            Packet = Stage == SessionStage.Preparing
+                ? host with { Dps = Packet.Dps, Round = Packet.Round, Hands = Packet.Hands }
+                : Packet with
+                {
+                    Height = host.Height, Can = host.Can, Queue = host.Queue, Posing = host.Posing, Muted = host.Muted, Movable = host.Movable,
+                    Roles = [.. Packet.Roles.Zip(host.Roles, (role, next) => next.Move < role.Move ? role : role with { Place = next.Place, Move = next.Move })],
+                };
             if (Packet.Queue != queue)
                 QueueChanges++;
             if (host.Start != 0 && Stage == SessionStage.Preparing)
                 Start(Math.Clamp(host.Start + offset.Value, now - 60_000, now + 10_000));
             // Only as it changes: read anew with every packet, the clips would move with each better guess of the other clock.
-            if (Stage == SessionStage.Playing && host.Pace is { } pace && pace != told)
+            if (Stage == SessionStage.Playing && host.Pace is { } pace && pace != told && pace.Since <= sentAt + 10_000 &&
+                (told == null || pace.Since >= told.Value.Since))
             {
                 (told, awaited) = (pace, null);
                 Pace = pace with { Since = Math.Max(StartAt, Math.Min(pace.Since + offset.Value, now + 10_000)) };
@@ -367,10 +431,16 @@ internal sealed class PairSession
         }
         else if (Host && packet is JoinPacket join && join.Session == Id && invited.Find(person => person.Uid == uid) is { } person)
         {
+            if (sentAt < person.SentAt)
+                return;
+            person.SentAt = sentAt;
             person.Can = join.Can;
             var can = Packet.Can & ~Can.All | invited.Aggregate(Can.All, (all, one) => all & one.Can);
             if (can != Packet.Can)
                 Packet = Packet with { Can = can };
+            if (Stage == SessionStage.Playing && join.Stage == JoinStage.Ready && join.Hands is { Omitted: false } next && next.Fits(Packet.Roles.Count) &&
+                can.HasFlag(Can.HandContact) && (!join.Posing || next.Released))
+                KeepHands(invited.IndexOf(person) + 1, next);
             person.Offset = Math.Min(person.Offset, age);
             if (person.Queue != join.Queue)
             {
@@ -384,7 +454,7 @@ internal sealed class PairSession
             TellMuted();
             person.Movable = join.Movable && !join.Posing && join.Stage == JoinStage.Ready;
             TellMovable();
-            if (join.Ask is var (rate, seq) && seq != person.Asked)
+            if (join.Ask is var (rate, seq) && seq > person.Asked)
             {
                 person.Asked = seq;
                 // Also at the speed it has: they wait for the answer. Not in the moment before the start, which has to stay the same for everyone.

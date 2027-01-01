@@ -13,6 +13,22 @@ internal static class Changelog
 {
     public static IReadOnlyList<ChangelogRelease> Releases { get; } =
     [
+        new("1.1.4",
+        [
+            Highlight("Partners stay in place when you switch chair animations or a character redraws."),
+            Entry("Plappy keeps your previous preview if saving a replacement fails. Deleting an animation keeps any preview that other animations still use."),
+            Entry("Resetting roles while the mod scan is unavailable keeps your saved placements and poses."),
+            Entry("Playlist countdowns now show the last second until the wait ends."),
+        ]),
+        new("1.1.3",
+        [
+            Highlight("LivePose opens in Reach. Drag or rotate hands and feet, or select a joint on the Bones overlay to rotate it."),
+            Entry("Pose edits clear when playback ends. Save pose with placement brings them back only when you play that role through Plappy."),
+            Highlight("Use Place hand on body in LivePose to hold a hand against a moving spot on your character, a Plappy partner, or your target. Each hand can hold a separate spot."),
+            Entry("Plappy leaves the previous seat when starting an emote that requires standing."),
+            Entry("Simple Heels movement is kept when local looping playback takes over after a redraw."),
+            Entry("Both partner pickers clear MCDF paths whose files are missing."),
+        ]),
         new("1.1.2",
         [
             Highlight("Move your partners during a shared animation: under Move, pick yourself, a partner by name, or All. Whoever started it and each partner you move need this version. To keep partners from moving you, turn off Line up with Simple Heels in the settings."),

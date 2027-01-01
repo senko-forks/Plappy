@@ -51,6 +51,10 @@ public sealed class Configuration : IPluginConfiguration
         set => field = Math.Clamp(value, MinMoveSensitivity, MaxMoveSensitivity);
     } = DefaultMoveSensitivity;
 
+    public bool KeepPositions { get; set; }
+
+    public bool LockMovement { get; set; }
+
     /// <summary>The Glamourer design a copy of you wears; empty for the look it was copied with.</summary>
     public Guid Design { get; set; }
 
